@@ -1,4 +1,4 @@
-# Universal Go Platform Architecture — Master Blueprint v2.0
+# Universal Go Platform Architecture — Master Blueprint v3.0
 
 Modular web application foundation: Core, Admin, Modules and Themes.
 
@@ -50,6 +50,31 @@ The architecture should take inspiration from proven ideas found in systems such
 Use Go-native design wherever possible.
 
 Favor explicit interfaces, small packages, clear ownership, stable contracts, and simple operational behavior over architectural cleverness.
+
+
+## Project Context — Complete Before Use
+
+Use this master prompt together with the actual product requirements. Fill the fields that matter; the defaults are starting assumptions for an otherwise unspecified project, not facts about an existing system.
+
+| Field | Project-specific value | Default if blank |
+|---|---|---|
+| Product and purpose | | Reusable business-neutral foundation only |
+| Language and technology | | Go, PostgreSQL, server-rendered HTML |
+| Deployment | | One Linux instance, one application binary plus database; Docker Compose for development |
+| Users and expected scale | | Small trusted installation; fewer than 100 simultaneous users as an initial planning assumption, not a capacity guarantee |
+| Who develops Modules | | First-party trusted developers; no untrusted code execution |
+| Runtime installation | | Themes yes; built-in Modules first; external Modules when runtime installation is required |
+| Runtime Internet access | | Not required unless the actual product needs it |
+| UI language | | Danish with localization support when needed |
+| Code and documentation language | | English |
+| Time zone | | Europe/Copenhagen for display; store timestamps unambiguously |
+| Backup and recovery | | Documented, tested database and file recovery; built-in management optional |
+| Agent reply language | | Danish |
+| Execution approval | | Stage-by-stage approval; continuous execution only when explicitly authorized by the owner |
+
+If a missing requirement materially affects the architecture and has no agreed default, ask before choosing. Document assumptions, constraints and deferred capabilities in the project's architecture documentation. The architecture must not create invented production functionality.
+
+Use MUST/MUST NOT for mandatory constraints, SHOULD for recommended defaults, and MAY for optional capabilities. Conceptual examples are proposed interfaces, not existing implementations.
 
 ## Architectural Goal
 
@@ -158,6 +183,8 @@ Do not treat these defaults as immutable if product requirements justify a diffe
 
 Any deviation should be documented with its benefit, cost, and operational consequences.
 
+For a small greenfield foundation, prefer Go's standard net/http router, pgx/v5 with a connection pool, explicit SQL, ordered SQL migrations via Goose or a small justified runner, embedded html/template and local CSS assets. Pin a supported Go toolchain; do not copy old version numbers from examples. Choose one machine-readable manifest format for both package types; JSON is the simplest default when no YAML dependency is needed. The YAML examples below describe conceptual fields. If choosing JSON, serialize those fields to JSON in the implementation; do not maintain two competing manifest formats. Record justified deviations in an ADR. Never silently replace a chosen dependency when a download or build fails.
+
 ## Core
 
 Core is the smallest stable runtime foundation.
@@ -216,6 +243,8 @@ Core must not know the business semantics of optional Modules.
 Core must never import an optional business module solely so the core can function.
 
 Core must remain bootable when no optional module is active.
+
+Maintain a capability matrix (minimum viable foundation / product-required / optional / future / not applicable), e.g. docs/architecture/capabilities.md. Keep stable shared contracts separate from actual optional implementations. Core must not eagerly start or import optional business functionality.
 
 ## Admin
 
@@ -365,10 +394,7 @@ A fresh system should be able to:
 - initialize the built-in admin appearance
 - verify system health
 
-Support both:
-
-- interactive setup where useful
-- automated/non-interactive provisioning
+Prefer a local CLI bootstrap for the initial release. Support automated/non-interactive provisioning using the same service. An interactive web setup wizard is optional, only if justified; it must obey the protected, one-time bootstrap rules in the Authentication section. Supply initial credentials through a secure input mechanism, not command-line arguments or a default password.
 
 The same underlying installation services must be used by both.
 
@@ -445,6 +471,8 @@ Admin must provide functioning user, group, role and permission management and a
 Distinguish the acting user, service account, Module identity and any delegated subject. Never trust a user or role ID supplied solely by a Module or browser. Authenticate the Module RPC peer and validate authorization of each request against the Core-owned permissions and granted capabilities. Propagate narrowly scoped, time-limited authorization context where user delegation is required. Jobs use explicit execution identities and minimum privileges; do not grant background jobs default administrator access.
 
 A Module must not implement an independent user database or bypass IAM. If a Module is disabled, its permissions must stop granting usable functionality while existing assignments are retained or reconciled according to documented policy.
+
+Define a protected built-in administrative role or equivalent explicit administrative permission assignment. Test both direct and group-derived grants and reject any mutation that would leave the system without a usable local administrator. Record role changes; do not implement a second authorization engine inside a Module.
 
 ## Authentication and Account Security
 
@@ -695,6 +723,10 @@ app theme package
 ```
 Only expose commands when their behavior is implemented. SDK tooling should validate with the same schemas and compatibility rules as installation. Include a developer mode with explicit local configuration, sanitized diagnostics and controlled reload behavior; do not weaken production security or support arbitrary remote code execution. Test fixtures can be minimal technical contract fixtures, not invented production features.
 
+List built-in Modules explicitly in the composition root (for example cmd/app); registration must declare and stage contributions without performing uncontrolled I/O or launching work. Use supported lifecycle methods for side effects. Optional typed registrars may include declarative settings, named UI regions, migration sources (such as fs.FS), filters, and shared UI rendering with accessible form and CSRF helpers. Do not expose a database handle to external code. A built-in Module receiving a database handle is trusted in-process code; use deliberate data ownership boundaries and documented limited interfaces wherever possible.
+
+Keep experimental contracts explicitly marked and separate from stable SDK packages. Built-ins may construct manifest metadata in Go, but it must serialize into and validate against the same manifest schema as external packages.
+
 ## External Module Protocol
 
 Do not expose Go implementation details as the external Module protocol.
@@ -814,6 +846,8 @@ Use a reverse-domain or similarly collision-resistant naming convention.
 
 Module identity must not change merely because its display name changes.
 
+Reserve the Core identity namespace (including the literal ID core) and prevent case normalization, path and identifier collisions. Require a stable lowercase ID, package type, display name, semantic version, manifest schema version, and declared Core/SDK compatibility. Validate optional fields only when their capability is supported. Manifest metadata is declarative, not code execution. Report all validation failures clearly in Admin/CLI.
+
 ## Module Registry
 
 Maintain one authoritative Module registry.
@@ -907,6 +941,21 @@ Record administrative lifecycle operations in the audit log.
 
 Persist administrative intent separately from observed process state. Serialize conflicting lifecycle operations with a durable lock or equivalent coordination. Record operation stages, reconcile after interruptions or process restarts, and fail closed for privileged registration. Stage route, permission and navigation contributions; validate all before publication, and remove contributions when disabling a Module. Drain in-flight requests and jobs with explicit timeouts. Avoid leaving half-active routes, stale permissions or orphaned jobs. Expose operation status and recovery actions in Admin.
 
+Define and test a transition table before implementation. At minimum:
+
+| Administrative state | Preconditions and outcome |
+|---|---|
+| Installed | Package/catalog entry and manifest validated; not active. |
+| Enabled | Compatible, required dependencies enabled, conflicts absent, settings valid, required migrations succeeded, start and contribution publication successful. |
+| Disabled | No active required dependent; stop and drain; withdraw executable contributions; keep data. |
+| Failed / incompatible | Failure or incompatibility recorded; not active; offer safe retry/remediation. |
+| Uninstalled | Required dependents resolved; remove applicable package artifacts/registry activation; retain owned data by default. |
+| Data removed | Separate, specifically authorized, confirmed operation, with backup/dependency checks and audit. |
+
+Persist desired enabled/disabled state and failure details; determine running/healthy from actual runtime observations. Only publish active state after successful startup; roll back staged registrations on failure. In-process built-in code cannot be physically unloaded; a validated route activation gate may return 404 for disabled Modules without rebuilding. Built-in uninstallation cannot delete the compiled code from the running executable.
+
+For explicit data deletion, show the owned resources and dependent impact, require an additional confirmation such as typing the exact Module ID, and enforce authorization and data retention rules. Never remove unrelated data.
+
 ## Module Dependencies
 
 Modules may depend on other Modules.
@@ -951,6 +1000,8 @@ Module B must not:
 
 Do not implement a generalized dependency solver more complex than requirements demand.
 
+Resolve required dependency graphs deterministically, using stable Module IDs as tie breakers. A missing or incompatible required dependency must prevent that Module from activating, without unnecessarily preventing Core/Admin startup. Refuse disable when an enabled dependent requires it; refuse uninstall when any installed required dependent would be broken unless an authorized plan resolves those dependents first. Provide an inspectable dependency graph and reverse dependency list.
+
 ## Module-to-Module Contracts
 
 Modules must communicate through explicit contracts.
@@ -987,14 +1038,19 @@ Do not require editing a central router source file every time a Module is added
 
 Use controlled namespaces.
 
-Conceptually:
+Use a consistent route namespace contract; the recommended defaults are:
 
-/                 application
-/admin            administration
-/api/v1/core      core API
-/api/v1/modules/<module-id> ...
+| Namespace | Owner |
+|---|---|
+| `/`, `/login`, `/logout`, `/static/*` | Core/application shell |
+| `/healthz`, `/readyz` | Core operational endpoints |
+| `/admin/*` | Admin |
+| `/admin/m/<module-id>/*` | Authorized Module administration |
+| `/m/<module-id>/*` | Module pages |
+| `/api/v1/core/*` | Core API when implemented |
+| `/api/v1/modules/<module-id>/*` | Module API |
 
-or another documented convention.
+Module IDs used in paths must be validated and encoded according to the route scheme. Core prefixes Module-relative paths, rejects escaping/overlapping patterns and validates all declared permissions. A public route must be explicitly permitted by the platform and declared public; Admin routes are never public. Disabled or unavailable Module routes must fail closed (for example, return 404); do not rely on navigation hiding.
 
 Prevent:
 
@@ -1072,6 +1128,10 @@ Validate collisions.
 
 Hide inaccessible navigation entries for usability, but always retain backend authorization.
 
+### Named UI Regions
+
+Where composable UI is required, a region is a documented slot owned by Core or a Module, for example a dashboard widget area or profile detail panel. Allow typed contributions only to declared regions. Define stable IDs, ordering, permissions, view-model types, ownership and fallback. Reject unknown, reserved or conflicting contributions. A user must not receive unauthorized contribution data even if the renderer hides the component. Do not create a separate extension category or a general UI injection engine.
+
 ## Admin Contributions From Modules
 
 Modules may contribute administration functionality.
@@ -1124,6 +1184,8 @@ Do not implement unrestricted "alter anything" hooks.
 
 Prefer specific interfaces over generic hooks whenever possible.
 
+A filter is a specific typed synchronous hook that transforms an allowed value. Define the owner, name, input/output type, failure behavior and permitted callers; explicit numeric priorities (e.g. default 10, lower first) with deterministic registration-ID tie-breaks are an acceptable ordering convention. Do not let filters change access checks or security decisions except via explicitly approved Core policies. Stop a transformation chain on error; apply defined timeouts and cancellation. An in-process timeout cannot forcibly terminate arbitrary Go code; cooperative cancellation is required. Modules may expose public typed hook contracts other Modules can consume. Introduce hooks and filters only where justified.
+
 ## Events
 
 Events are useful for decoupling Modules after an operation has occurred.
@@ -1156,6 +1218,8 @@ If at-least-once delivery is later required, define:
 - dead-letter handling
 
 Do not pretend an in-memory event callback provides those guarantees.
+
+An observation event reports a completed occurrence; subscribers cannot retroactively change its outcome. Use explicit registration and deterministic priority where ordering matters. Log and contain listener failures where technically possible. If a callback must veto or alter an operation, model it as a synchronous hook or service contract rather than a post-operation event. Keep event delivery and filter semantics distinct.
 
 ## Data Ownership
 
@@ -1213,6 +1277,8 @@ Do not automatically delete Module tables when disabling a Module.
 
 Do not automatically delete Module tables merely because a Module package disappears unexpectedly.
 
+Maintain an owner + migration version + checksum history, serialize schema mutations (e.g. PostgreSQL advisory lock where appropriate), and verify checksum before execution. Use transactions where the chosen database operations support them; explicitly handle operations that cannot run inside a transaction. Record rollback safety (safe / conditional / unsupported) for each released migration. Plan and validate destructive or non-transactional migrations before execution. Never mutate the historical files to hide a checksum mismatch.
+
 ## Themes
 
 Theme is the only visual package type.
@@ -1264,6 +1330,12 @@ Runtime Theme packages should primarily use declarative content:
 
 Keep executable theme behavior to an absolute minimum.
 
+### Theme inheritance and customization
+
+A child theme is a normal Theme package, not a third package type. Support a declarative optional parent relationship when required: validate parent identity and version, reject cycles, resolve assets/tokens deterministically from child to parent to embedded default, and refuse removal of a required parent. Start with one parent level. Store administrator customizations (logo, branding, allowed token overrides) separately from immutable package files so updates do not erase them. Define validated override precedence and preserve the ability to reset changes. Keep Admin on its embedded trusted presentation by default.
+
+Initial Theme API should allow declarative tokens, CSS and approved local assets only. Runtime template overrides are a separate optional capability for explicitly trusted themes and allow-listed template slots, not a mandatory Theme API 1.0 feature. If enabled, missing allowed templates fall back through child → parent → built-in. Reject unknown overrides and untrusted executable content. Validate tokens according to their CSS value type, restrict URL-bearing values and external asset loads, and enforce appropriate CSP. A theme preview must never bypass permission or trust rules. Log invalid active theme failures with rate limiting and show a useful Admin warning.
+
 ## Theme Manifest
 
 A Theme must include a validated manifest.
@@ -1279,6 +1351,8 @@ version: 1.0.0
 type: theme
 
 description: ""
+
+parent: null
 
 publisher:
   name: ""
@@ -1316,7 +1390,7 @@ For built-in trusted UI:
 
 Either html/template or a compile-time Go UI generator may be used.
 
-For runtime-installed Theme templates:
+For optional runtime-installed Theme templates (not permitted in the initial declarative Theme API unless explicitly designed and approved):
 
 Prefer html/template or another deliberately selected runtime template format.
 
@@ -1558,6 +1632,8 @@ Use established cryptographic libraries and formats.
 
 Admin must clearly show the trust status of a package.
 
+Expose clear trust status in Admin, such as built-in, verified against trusted publisher metadata, unverified, or modified. A matching checksum from the same untrusted package is not publisher verification. Reject modified artifacts and reject unverified code unless the explicit trust policy permits it following authorized review. Local trusted directory installation can be the first supported path; signed archives and repositories can follow without adding another package type.
+
 ## Configuration
 
 Separate configuration scopes.
@@ -1602,11 +1678,13 @@ Never return stored secrets back to Admin forms in plaintext.
 
 Prefer secret references for externally managed secrets where required.
 
+Use namespaced settings with a versioned schema and default/required-value validation. Where useful, render Admin forms from schema-supported types, labels, descriptions, secret markers and validation constraints. Keep executable settings changes inside authorized service operations. An override set by deployment security policy remains enforced regardless of database or user preference.
+
 ## Sessions and API Tokens
 
 Sessions are mandatory Core functionality for authenticated browser users.
 
-Use cryptographically random opaque session identifiers and a server-side revocable session store by default. Configure Secure, HttpOnly and appropriate SameSite cookies in production, with narrowly scoped domain/path. Prefer a database-backed store initially rather than introducing an external cache requirement.
+Use cryptographically random opaque session identifiers (e.g. 32 random bytes), store only their cryptographic digests where feasible, and use a server-side revocable session store by default. Configure Secure, HttpOnly and appropriate SameSite cookies in production, with narrowly scoped domain/path. Prefer a database-backed store initially rather than introducing an external cache requirement.
 
 Define:
 - absolute lifetime and configurable idle timeout
@@ -1709,6 +1787,8 @@ One optional unhealthy Module should not necessarily make the entire platform pr
 
 Define required versus optional dependencies clearly.
 
+Use liveness for process health and readiness for the availability of mandatory dependencies (e.g. database reachability and compatible Core migration state). Optional Module health is reported separately and must not automatically fail readiness. If Core migrations are pending, refuse normal serving or use an explicit controlled maintenance policy with actionable guidance. On graceful shutdown: stop accepting requests, drain bounded in-flight work, stop Modules in reverse dependency order, stop background workers, and close storage resources.
+
 ## Background Work
 
 Do not introduce a separate queue service by default.
@@ -1767,6 +1847,8 @@ Do not give External Modules direct access to Core database credentials by defau
 Do not give Theme code access to secrets.
 
 Explicitly document trust boundaries.
+
+Define a concrete security baseline for the deployment: secure browser cookies, CSRF protections, login throttling, parameterized SQL, context-aware escaping, restrictive CSP, suitable response headers (e.g. nosniff, Referrer-Policy and frame-ancestors), bounded request bodies, safe upload/extraction and secure secret treatment. Adapt CSP only for actual authorized functionality, such as deliberately isolated frames. Record security assumptions in docs/security/trust-model.md. Do not use blanket bypasses to fix UI compatibility.
 
 ## Trust Model
 
@@ -1959,6 +2041,8 @@ Do not implement commands for functionality that does not exist.
 CLI output should support a human-readable mode.
 
 Machine-readable JSON output may be added where automation requires it.
+
+Document safe supported recovery commands and explicit production configuration. For example, app serve --recovery starts with no optional Module routes or processes, forces the embedded Admin appearance, displays recovery status, and still requires administrative authentication. Expose account creation and password-reset commands only with privileged local authorization; never print passwords or reset production state implicitly. Commands for uninstall and delete-data remain distinct.
 
 ## Repository Structure
 
@@ -2292,6 +2376,8 @@ Also verify first-run concurrency, credential hashing and recovery, account enum
 
 Minimum security and lifecycle tests should run without invented business Modules. Use narrow technical fixtures to prove contracts where necessary. Test accessibility and keyboard navigation of login, account and administration pages. Test offline startup if required and verify no unapproved network calls.
 
+Add a test matrix for each development stage. Use Go formatting, go vet, go test, go test -race where feasible and govulncheck. Database integration tests should use a real dedicated PostgreSQL database when that stack is selected (e.g. APP_TEST_DATABASE_URL); never point tests at production. Explicitly report skipped database tests instead of claiming integration validation. Include duplicate/reserved IDs, route pattern collisions and disabled routes, dependency tie ordering, illegal lifecycle transitions, migrations with checksum and lock conflicts, child-theme resolution/cycles, invalid tokens, settings validation, typed region/filter order and errors, and recovery without optional Modules.
+
 ## Documentation
 
 Maintain architecture documentation alongside source code.
@@ -2411,7 +2497,7 @@ Establish:
 - navigation contribution
 - configuration contribution
 
-Stage F: external Modules
+Stage F: external Modules (only when the requirements require independent executable Module installation)
 
 Only after the internal Module contracts are stable enough:
 
@@ -2437,7 +2523,7 @@ Establish:
 - Admin Theme management
 - failure fallback
 
-Stage H: package management
+Stage H: package management (archive/update automation when required; local reviewed packages may be the initial installation mechanism)
 
 Establish:
 
@@ -2468,6 +2554,21 @@ Stage J: product functionality
 Only now add real business Modules defined by the actual product specification.
 
 Do not create demonstration business Modules simply to make the architecture look complete.
+
+The initial minimum viable foundation is A–E plus G; stage F, advanced H and I capabilities are implemented as justified. Design contracts with independent executable Modules in mind, but never claim runtime installation is available if only built-ins exist. Use the identities and approval rules from Project Context. Stage transitions are based on verified acceptance checks, not a fixed calendar. Test-only contract fixtures are allowed and expected; invented production Modules are not.
+
+At the end of each stage, report:
+```text
+Stage:
+Built and verified:
+Files changed:
+Commands run and results:
+Tests skipped or not run (why):
+Deferred capabilities (why):
+Open questions:
+Next stage proposal:
+```
+Wait for owner approval before beginning the next stage unless the owner explicitly authorized continuous execution. Do not repeat an unchanged failing command or enter an indefinite retry loop. Identify the blocker, evaluate the smallest safe alternative, and report when work is blocked.
 
 ## Minimum Viable Foundation
 
@@ -2547,7 +2648,7 @@ A Module cannot silently depend on another Module's private implementation.
 
 Built-in Go Modules are understood to require a new binary build when new Go code is introduced.
 
-External Modules can be installed independently through the supported external Module protocol.
+When independent executable Module installation is required, compatible External Modules can be installed through the supported external Module protocol without rebuilding Core. The minimum foundation may ship with built-in Modules only, and must accurately disclose that limitation.
 
 Go's native plugin mechanism is not required for ordinary external Modules.
 
@@ -2575,7 +2676,7 @@ A broken Theme cannot prevent access to essential Admin recovery functionality.
 
 Admin and CLI reuse the same management logic.
 
-Package installation validates manifests and archive safety before execution.
+Package installation validates manifests and integrity before execution; when archive packages are supported, archive safety is checked before extraction and activation.
 
 Compatibility is checked before Module activation.
 
@@ -2592,7 +2693,7 @@ Additional mandatory acceptance checks:
 - No Module can create a parallel identity or authorization system or bypass permission checks.
 - User identity, service identity and Module execution identity are distinguishable.
 - First-run setup cannot be re-entered on an initialized system, and the final usable local administrative identity is protected.
-- Package operations are serialized, audited and recoverable after interruption; invalid contributions do not become active.
+- Supported package operations are serialized, audited and recoverable after interruption; invalid contributions do not become active.
 - A tested recovery procedure exists for credentials, configuration, packages and persistent data.
 - The Admin UI shows real operational state and only supported actions.
 - The repository contains explicit architecture, test, release and compatibility rules; optional capabilities are not marked as implemented before validation.
@@ -2680,6 +2781,8 @@ Before implementing a major architectural component:
 If uncertainty materially affects architecture, document the uncertainty rather than inventing a requirement.
 
 Prefer incremental evolution over rewriting working systems without justification.
+
+Before each major component, record the requirement, simplest design, trust boundary, public contract, data owner, failure behavior, test plan and compatibility impact in a short design note. Maintain explicit acceptance criteria, a prioritized backlog and ADRs for material deviations. Do not add a sample product to prove architecture: use narrowly scoped test-only fixtures or the actual specified business requirements.
 
 ## Technical References and Decision Records
 
