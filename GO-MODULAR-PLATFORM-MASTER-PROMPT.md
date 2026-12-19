@@ -948,7 +948,7 @@ type Stopper interface {
 }
 
 type HealthChecker interface {
-    Health(context.Context) HealthStatus
+    Health(context.Context) (HealthStatus, error)
 }
 ```
 

@@ -10,7 +10,7 @@ Den konsoliderede masterprompt erstatter tidligere versioner og omfatter Core, A
 
 - Login, brugere, grupper, roller, rettigheder, MFA, SSO og sessions.
 - Module SDK, indbyggede og eksterne moduler, afhængigheder og livscyklus.
-- 14 Mermaid-diagrammer for arkitektur, data, sikkerhed, installation, drift og udvikling.
+- 15 Mermaid-diagrammer for arkitektur, data, sikkerhed, installation, drift og udvikling.
 - [Teknisk udviklingshåndbog for eksterne moduler/plugins](GO-MODULAR-PLATFORM-MASTER-PROMPT.md#external-module--plugin-development-handbook): Go SDK, gRPC, manifest, processtyring, UI, rettigheder, database, pakker og tests.
 - Themes, child themes, UI-regioner, hooks og events.
 - Pakkehåndtering, opdateringer, dataejerskab, sikkerhed, backup og recovery.
