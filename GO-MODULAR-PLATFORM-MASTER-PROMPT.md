@@ -1,8 +1,8 @@
-# Universal Go Platform Architecture — Master Blueprint v4.0
+# Universal Go Platform Architecture — Master Blueprint v5.0
 
 Complete software architecture and engineering recipe for a modular Go platform: Core, Backend, Frontend, API, Admin, Modules, Integrations, Themes, Data, Security and Operations.
 
-Status: reference blueprint, not an implemented product. The logical architecture, technical layers, deployment units and installable package types are distinct concepts.
+Status: reference blueprint, not an implemented product. The logical architecture, technical layers, deployment units and installable package types are distinct concepts. Version 5.0 establishes standalone-first deployment, measurable scaling, explicit operational limits, secure release and lifecycle engineering. Requirements are not evidence of implementation.
 
 You are acting as a principal software architect and senior Go engineer.
 
@@ -62,7 +62,12 @@ Use this master prompt together with the actual product requirements. Fill the f
 |---|---|---|
 | Product and purpose | | Reusable business-neutral foundation only |
 | Language and technology | | Go, PostgreSQL, server-rendered HTML |
-| Deployment | | One Linux instance, one application binary plus database; Docker Compose for development |
+| Deployment | | Standalone: one active Go Core instance, PostgreSQL, persistent local storage, native Linux/systemd or container/Compose; no required cloud service |
+| Scaling and availability | | Vertical scaling first; bounded internal concurrency; multi-instance and HA out of scope unless explicitly requested |
+| Workload and capacity | | Define request rate, concurrency, dataset growth, file sizes, background work and integration load; measure rather than promise capacity |
+| Performance and resource budget | | Establish project-specific latency, throughput, CPU, RAM, disk and database limits on named hardware |
+| Recovery objectives | | Agree RPO/RTO, acceptable downtime and maintenance windows before production release |
+| Supported environments | | Linux amd64 initially; arm64 and other targets only after artifact and runtime verification |
 | Users and expected scale | | Small trusted installation; fewer than 100 simultaneous users as an initial planning assumption, not a capacity guarantee |
 | Who develops Modules | | First-party trusted developers; no untrusted code execution |
 | Runtime installation | | Themes yes; built-in Modules first; external Modules when runtime installation is required |
@@ -130,7 +135,7 @@ Use four ownership areas: Core, Admin, Modules, Themes. Describe the entire soft
 
 Backend and Frontend are technical layers, API is an interface boundary, and Integrations are functional capabilities. Data, Security and Operations are cross-cutting concerns. They do not create new package categories or require separate deployable services. A Module can contribute backend use cases, frontend descriptors, HTTP operations and integration adapters within one package.
 
-Default deployment: one Go application process with server-rendered frontend, PostgreSQL, local assets, and optional independently supervised external Module processes. Introduce a separate service only after an ADR establishes an actual independent scaling, availability, trust or deployment need. A C4 container means a separately running application or data store, not necessarily a Docker container.
+Default deployment: a standalone modular monolith, one active Go Core process with server-rendered frontend, PostgreSQL, local assets and optional independently supervised external Module processes. Standalone means no mandatory cluster, external queue, SaaS control plane or remote package registry; it does not mean embedding PostgreSQL into the executable. Scale up and tune this topology first. Scale out only after an explicit requirement, design and verification gate. Introduce a separate service only after an ADR establishes an actual independent scaling, availability, trust or deployment need. A C4 container means a separately running application or data store, not necessarily a Docker container.
 
 ### 2. Architectural invariants
 
@@ -577,7 +582,7 @@ Do not add:
 
 unless the actual product requirements justify them.
 
-A single Go service and a PostgreSQL database should be considered the default operational model.
+A single active Go Core service and a PostgreSQL database are the default operational model. A standalone installation may use a local database or an explicitly configured remote PostgreSQL instance; the normal reference deployment keeps both on one host. Do not equate containers with clustering or production with high availability.
 
 Additional infrastructure may be introduced only when a documented requirement demonstrates that the simpler model is insufficient.
 
@@ -2523,7 +2528,7 @@ These capabilities belong within Core/Admin or an ordinary Module when required.
 - Dashboards and widgets: register typed widgets and layout contributions via the Module SDK; support user preferences when requested. Display only real data and enforce permissions on every widget query.
 - Feature flags: optional, explicitly scoped and audited; flags must never override authorization.
 - Multi-tenancy: not required by default. If requested, define tenant identity, tenant isolation, shared resources and tenant-scoped permissions before schema and API design.
-- High availability: optional. If required, design shared sessions, coordinated migrations, distributed locks, singleton job handling, consistent package state and node rollout. Do not claim that multiple instances are safe without testing those properties.
+- Scaling: use the Standalone Deployment and Scaling Engineering sections as the normative baseline. High availability and multi-instance operation are optional future capabilities, not additional package types or default implementation tasks.
 
 ## Package Format
 
@@ -2878,6 +2883,12 @@ Those mechanisms organize integration.
 
 They do not by themselves sandbox malicious code.
 
+### Executable Module containment and resource policy
+
+For trusted external executables, use an explicit execution identity, approved binary digest, private authenticated RPC endpoint, minimal environment, controlled working directory, scoped file access, bounded process count, resource budgets and a supervisor with restart backoff. Never pass the entire Core environment or database superuser credentials to a Module. Treat a signed executable as attributable, not inherently safe.
+
+If untrusted execution is explicitly required, select and validate a real isolation boundary: separate OS identities plus appropriate filesystem/network isolation and mandatory access controls, or a suitably hardened container/VM/sandbox. On Linux, evaluate cgroups v2 for resource enforcement, namespaces, seccomp and AppArmor/SELinux where available. None is a complete sandbox alone. Deny unnecessary syscalls, mounts, capabilities and egress; test attempted cross-Module access, credential access, process escape and resource exhaustion. Do not promise isolation from malicious in-process Go code. Unsupported hosts must reject the restricted execution mode rather than silently downgrade it. Document residual risk and patching responsibility.
+
 ## Updates
 
 Core updates, Module updates, and Theme updates must be distinguishable.
@@ -2957,6 +2968,8 @@ Cover:
 - recovery point and recovery time objectives where specified
 
 Use database-native consistent backup tools or snapshots appropriate to the storage engine. Do not rely on copying live database files. Test restores into an isolated environment, verify schema and package compatibility, and verify authentication, permissions, data integrity and application startup after restore. A backup is not considered proven merely because a file was created. Destructive restore operations require authorization, validated source and explicit confirmation; avoid overwriting the only recovery copy. Document separate code and data rollback limitations.
+
+For standalone production, retain at least one protected recovery copy outside the host failure domain. Define a consistent recovery set for database, uploaded files, configuration, package artifacts/versions and required cryptographic recovery material; document snapshot/quiesce or reconciliation method. Use PostgreSQL logical backup or physical backup/WAL recovery according to agreed RPO/RTO and database size. Test recovery onto a clean replacement host using only documented artifacts and secrets. Verify integrity, ownership, local admin login, permission enforcement, Module/Theme versions and representative data. Record elapsed recovery time, backup age, failures and follow-up actions. A backup on the same disk is not disaster recovery.
 
 ## Uninstallation
 
@@ -3163,6 +3176,8 @@ Breaking public SDK changes require a new major contract version.
 
 Do not break compatible Modules casually.
 
+Publish a support and compatibility matrix for Core, SDK/RPC, manifest schemas, Module/Theme versions, Go build targets, PostgreSQL versions and supported deployment methods. Define supported upgrade paths, deprecation notice, end-of-support dates or policy, security patch eligibility and removal criteria. Do not invent an LTS promise without maintenance capacity. Test upgrades from every advertised source version or explicitly document required intermediate releases. Treat executable rollback, configuration rollback and database recovery as separate operations; mixed-version operation is unsupported until verified.
+
 ## Go Engineering Rules
 
 Write idiomatic Go.
@@ -3223,6 +3238,8 @@ If SQL code generation is introduced, justify it based on project size and maint
 Do not pretend database portability is free.
 
 If PostgreSQL is selected, design deliberately for PostgreSQL.
+
+For the standalone reference deployment, document PostgreSQL initialization, least-privilege application/migration roles, supported major versions, connection budgets, maintenance and backup/restore. Do not run Core with a database superuser. Use migration locking and verify schema state before serving. Define storage growth, index and retention policy, and database major-version upgrade separately from application updates. Do not add read replicas, partitioning or sharding before a measured need and a consistency design.
 
 ## Frontend Engineering — Application Shell, UI/UX and Design System
 
@@ -3306,6 +3323,14 @@ Select a versioned OWASP ASVS baseline and applicable requirements according to 
 
 Use established password hashing, session, TLS and federation libraries; do not invent cryptography. Protect secret storage and rotation, privileged operations, account recovery and emergency access. Validate token audience, issuer, expiry and scope where relevant. Audit authorization denials and privileged changes proportionately without exposing sensitive data. Test object-level and function-level authorization, CSRF, XSS, SQL injection, SSRF, unsafe package extraction, replay and resource exhaustion. Separate threat mitigations from operational assumptions.
 
+### Production security baseline and response
+
+Maintain an inventory of privileged interfaces, trust roots, credentials, package publishers, dependencies and sensitive data. Use deployment-specific TLS policy, secure defaults, least-privilege database roles, restrictive file permissions, explicit CORS/CSRF policy and server-side authorization. Enforce upload and archive expansion limits, outbound destination restrictions for user-controlled integrations, safe redirect handling and request limits. Treat authentication and authorization changes as high-risk changes. Prefer MFA for production administrators; any exception must be an explicit risk decision, not a hidden bypass.
+
+Define key/secret rotation, compromise and recovery procedures for session signing/encryption material, API tokens, Module RPC credentials, database credentials and package-signing keys as applicable. Document whether rotation invalidates sessions or requires maintenance; verify recovery without disclosing secrets. Define audit retention, restricted access, tamper resistance proportional to risk and time synchronization. Do not promise immutable audit logs if operators can alter them.
+
+Maintain a security contact, vulnerability intake and triage process, severity-based remediation targets agreed by the owner, supported-version policy, coordinated disclosure and incident runbooks. Include containment (disable compromised Modules/revoke credentials), evidence preservation, known-good artifact verification, recovery and post-incident review. Never automatically delete evidence or claim legal compliance.
+
 ## Operational Architecture and Reliability
 
 Start with the documented single-instance deployment. Describe actual ingress/TLS termination, process identity, network boundaries, database connection, package storage, configuration sources, backups and recovery. No Kubernetes, external broker or observability cluster is mandatory. Document capacity limits and availability consequences of single-instance deployment.
@@ -3329,6 +3354,100 @@ Define startup order, readiness, liveness and graceful shutdown. Readiness repre
 Choose a small number of user-relevant SLIs and agreed SLOs, such as successful authorized requests, latency, sync freshness or recovery. Document numerator, denominator, window, exclusions and measurement source. Do not invent a 99.9% target or promise zero downtime. Measure actual workload and failure behavior before claiming capacity. Use structured logs, metrics and correlation IDs; distributed traces via OpenTelemetry are optional when cross-process diagnosis justifies them. Never put secrets or unbounded user IDs into metric labels.
 
 Provide operator runbooks for failed startup, database outage, bad migration, Module crash, integration outage, credential compromise, package verification failure and restore. Define escalation, diagnosis, safe actions and recovery validation. Test backup restoration in an isolated environment against agreed RTO/RPO. Distinguish data rollback from executable rollback. Document supported upgrade paths, maintenance windows and known downtime.
+
+## Standalone Deployment — Reference Runtime and Operator Contract
+
+Standalone is the default supported topology, including for production when the agreed availability and capacity objectives permit it. It is not a reduced demo mode. Use the same binary, Core contracts, Admin, Module lifecycle, Themes, security rules and data model across development and production. Native and container installations are packaging choices, not separate platform architectures.
+
+### Runtime topology and ownership
+
+```mermaid
+flowchart TB
+    U[Browser / API client] --> E[HTTPS ingress]
+    subgraph H[One standalone Linux host]
+        E --> A[One active Go Core: Admin, built-in Modules, Themes]
+        A --> P[(PostgreSQL)]
+        A --> F[(Persistent packages, assets and uploads)]
+        A <-->|Scoped local RPC| M[Optional supervised external Modules]
+        A --> L[Logs, metrics and health]
+    end
+    P --> B[Protected backup destination outside host failure domain]
+    F --> B
+```
+
+- One active Core per installation and database namespace. Do not run multiple replicas against the same state until the scale-out gate has passed. Use an installation identity and an appropriate process/DB lock with explicit loss-of-lock behavior to prevent accidental concurrent Core startup and concurrent maintenance. A local PID file alone cannot protect a shared database.
+- PostgreSQL is a separate process/service; it can run locally or on a deliberately configured remote server. Document the additional network and availability dependency if remote. Never expose the database, Module RPC or management diagnostics to the public Internet by default.
+- Embedded fallback assets and local runtime packages must work without CDN access. No remote activation, telemetry, licensing or package download may be a hidden prerequisite for local startup. Explicitly enabled external integrations may need connectivity.
+- Keep state out of the executable and disposable container filesystem. Define separate configuration, secret, persistent, cache, temporary and log locations; document ownership, permissions, quotas, backup inclusion and upgrade behavior.
+- Use one ingress boundary: a documented reverse proxy or native TLS. Bind the backend to loopback/private interfaces where appropriate. Trust forwarded client IP and scheme only from configured proxies; reject spoofed forwarding headers. Use explicit public base URL, allowed hosts and secure cookie settings. Do not trust arbitrary Host headers or publish development/debug endpoints.
+- Run Core, database and external executable Modules with least privilege; no root runtime, privileged container or Docker socket by default. Restrict writable paths and egress as appropriate. Separate package installation privilege from ordinary application access.
+- A single host is a single failure domain. Restart policies improve process recovery, not host availability. Backups must survive loss of the host. A standby restore procedure is not automatic failover.
+
+### Supported installation methods and preflight
+
+Provide a native Linux service (systemd or equivalent) and/or an OCI image with a documented Compose reference, according to the supported distribution matrix. Maintain one authoritative configuration schema and identical lifecycle semantics. Do not make Docker mandatory for native deployments. Use pinned release artifacts and database versions; never use an unreviewed latest tag in production.
+
+Before any installation or upgrade, validate supported OS/architecture, binary integrity, PostgreSQL version/credentials/privileges, schema state, paths and ownership, free disk space/inodes, port conflicts, TLS/proxy configuration, time synchronization, required secrets, resource limits and package compatibility. Separate warnings from blocking failures. Preflight must not perform destructive changes. Offer machine-readable output and actionable operator diagnostics. Document how to initialize an empty database versus attach an existing installation; never initialize or wipe a nonempty database implicitly.
+
+Provide documented install, configure, start, stop, restart, status, validate-config, upgrade, backup, restore and uninstall procedures. Names are conceptual until the CLI exists. Support noninteractive setup with secrets passed through protected files or equivalent, not shell arguments or logs. Setup must be repeat-safe, must not recreate administrators, and must fail safely after interruption. Never ship a universal default password. Verify clean installation and restart from the actual release artifact, not only from a developer checkout.
+
+For systemd, document service user/group, dependencies, working directory, restart backoff, stop timeout, resource limits and compatible hardening options. For containers, document non-root UID/GID, health checks, persistent volumes, secret injection, graceful stop, image digests, resource limits and backup ownership. Avoid claiming a read-only root filesystem or hardening flag works until tested with the actual runtime.
+
+### Lifecycle and failure handling
+
+Define startup order: validate configuration and secrets; acquire installation/maintenance ownership; check storage and schema compatibility; initialize required Core services; load validated package state and fallback Theme; start enabled Modules in dependency order; start workers; mark ready. Migrations use the existing controlled migration policy; do not silently run destructive migrations during routine restart.
+
+Define a bounded shutdown deadline: mark unready, stop admitting new work, drain or cancel requests, stop claiming jobs, persist or release recoverable work, stop Modules in reverse dependency order, flush essential audit state, close DB and release ownership. Handle SIGTERM and forced termination. Recover interrupted lifecycle operations from durable state rather than relying on shutdown hooks.
+
+If PostgreSQL is unavailable, fail closed for authentication and authorization, report not ready, and recover or restart with bounded backoff. If an optional Module fails, isolate its routes/jobs and show its real status; do not crash Core or restart endlessly. If disk space is exhausted, reject unsafe writes, package installs and uploads with actionable errors; preserve recovery access where possible. Document behavior for expired certificates, missing secrets, invalid configuration, broken packages, clock skew and partial restores.
+
+### Offline and air-gapped operation
+
+Core startup and normal local administration must not require Internet access. When full air-gapped installation is required, provide a verified bundle containing the selected binaries/images, database installation prerequisites or images, Modules, Themes, manifests, signatures/checksums, trusted verification material, SBOM, compatibility notes and offline instructions. Distinguish runtime offline support from an offline source build. Pin dependencies and test bundle installation and upgrade with network egress blocked. Document how security advisories, trust-root updates and revocations are transferred offline; do not claim real-time revocation checks in disconnected environments.
+
+## Scaling Engineering — Vertical First, Evidence Before Scale-Out
+
+Scaling is an architectural quality, not a requirement to deploy multiple servers. Preserve clear ownership and contracts so the platform can grow; do not implement distributed coordination, shared caches or worker clusters in the initial foundation merely to anticipate future load.
+
+### Workload and capacity model
+
+For the actual product, record target and peak active users, concurrent requests, request mix, reads/writes per second, database row counts and growth, file volume, integration rates, job arrival rates, job duration, retention, expected burst behavior and hardware/storage/network characteristics. Identify unknowns explicitly. Set measurable budgets for p50/p95/p99 latency, throughput, error rate, queue age, memory, CPU, database connections, disk space and recovery. No universal user-count or throughput guarantee.
+
+Use a repeatable representative workload with synthetic or authorized sanitized data, realistic cardinality, cold/warm caches and relevant enabled Modules. Record version, commit, configuration, dataset, hardware, duration and results. Establish a baseline, identify bottlenecks, change one relevant factor, repeat and compare. Include peak and sustained loads, not only average throughput. Do not derive a capacity claim from a microbenchmark alone.
+
+### Standalone scale-up and bounded concurrency
+
+- Scale CPU, RAM and storage performance based on measured constraints. Account for PostgreSQL, Core, OS, external Modules, workers and backup activity competing on the same host.
+- Tune Go runtime settings only when justified. Account for CPU quotas and GOMAXPROCS behavior in the selected Go version; use GOMEMLIMIT as a soft runtime memory target, not a hard process or container limit. Reserve memory for non-Go allocations, database and OS.
+- Use explicit HTTP server read-header/idle/request deadlines, body limits, pagination, bounded response sizes and streaming where appropriate. Handle long-running requests separately with cancellation and appropriate timeout policy.
+- Bound goroutines, in-flight RPC, worker concurrency, queue capacity, integration calls and per-identity/request resource consumption. Reject or defer overload with documented 429/503 behavior and Retry-After where appropriate. Use jittered bounded retries only for safe operations. Never create unbounded queues or retry storms.
+- Use a measured PostgreSQL connection pool. Calculate the total connection budget across Core, Modules, jobs, maintenance and any future replicas; reserve administrative capacity. Set pool acquisition/query deadlines, statement and lock timeouts where appropriate. Monitor wait time, active connections, long transactions, deadlocks and replication lag only where replication exists.
+- Optimize query shape, indexes, pagination, N+1 access, batch operations and transaction duration before introducing caches or another database. Use EXPLAIN (ANALYZE, BUFFERS) only on safe representative queries/environments; ANALYZE executes the statement. Consider autovacuum, bloat, WAL, retention and disk headroom.
+- Apply per-Module resource budgets, RPC payload limits, timeouts, restart limits and backpressure. Trusted in-process Modules share Core resources; do not claim hard per-Module CPU/memory isolation in a shared Go process. Use separate supervised processes when measured isolation or resource control requires it.
+- Schedule expensive maintenance, migrations, backup and import/export work with explicit concurrency and disk budgets. Avoid starvation of login, Admin and health functions. Prefer bounded batching and resumable operations for large datasets.
+- Cache only demonstrated bottlenecks. Start with appropriate local bounded caches or HTTP caching; define key scope, size, expiry, invalidation, stale behavior and authorization. Never cache permission decisions indefinitely or leak user-scoped data through shared caches.
+
+### Performance verification and observability
+
+Use Go benchmarks, benchstat when useful, pprof, execution traces, race detection, fuzzing, database query statistics and a reproducible HTTP load generator (e.g. k6 or an equivalent). These are engineering tools, not mandatory runtime dependencies. Restrict pprof and diagnostic endpoints to authorized operators; profiles may contain sensitive information.
+
+Measure latency percentiles, errors, request/worker saturation, goroutines, heap/RSS, GC, CPU, pool wait, database locks, I/O, queue age, package storage and Module restart rates. Keep metric cardinality bounded. Test baseline, ramp, burst, sustained/soak and recovery after overload. Exercise slow DB, unavailable Module, slow external service, cancellation, full queue, resource exhaustion and restart during work. Test with the production-equivalent artifact and configured resource limits.
+
+Set project-specific acceptance thresholds before testing. Report actual results, limits, skipped cases and headroom assumptions. Treat an untested capacity target as a target, not a supported capacity.
+
+### Optional horizontal scaling — explicit activation gate
+
+Do not deploy multiple active Core replicas by default. If measured scale-up limits or an explicit availability requirement justify scale-out, create an ADR and a separate implementation/test milestone. The design must resolve all of the following before advertising support:
+
+- Shared authoritative state for sessions, revocation, permissions, configuration, package registry and lifecycle operations; no security dependence on sticky sessions or process-local caches.
+- Consistent access to immutable package versions, Theme assets and protected uploads, including atomic publication and verified digests. Use shared storage or a documented replication strategy only when needed.
+- Coordinated first-run setup, migrations, package changes and scheduled singleton work using appropriate database transactions, locks or leases with fencing where stale ownership could cause damage. Define crash recovery and loss-of-lock behavior. Do not assume a distributed lock makes remote side effects exactly-once.
+- Idempotent or deduplicated jobs and external side effects; lease expiry, retry limits, reconciliation and duplicate execution tests. Define worker placement and Module instance ownership.
+- Cross-node invalidation or bounded consistency for configuration and authorization, with safe revocation semantics. Define mixed-version compatibility and rolling upgrade eligibility; maintenance windows remain valid when rolling upgrades are unsafe.
+- Ingress health checks, drain, routing, request limits, database connection budget, per-node capacity, stateful dependency failures and network partition behavior. PostgreSQL remains a potential single point of failure unless its own redundancy is separately designed and tested.
+- Prove concurrent bootstrap, migration and package operation safety; failover of work ownership; cross-node logout/revocation; consistent package activation; node loss and recovery; version skew; restore and overload. Define SLO/RTO/RPO and failure domains. No automatic failover or zero-downtime claims without evidence.
+
+Horizontal scaling, HA and independent worker/Module placement are distinct decisions. A deployment can have multiple replicas without being highly available. Do not introduce Kubernetes, Redis, a broker, service discovery or a distributed filesystem unless the selected design demonstrates the need. If the gate is not met, document single-active-instance support and keep the standalone reference deployment authoritative.
 
 ## Engineering Governance and Delivery Quality
 
@@ -3416,6 +3535,12 @@ CI should verify pinned toolchains and dependencies, formatting, go vet, go test
 
 Release Core, Module and Theme versions according to documented compatibility policy. Build reproducible offline bundles where required; include runtime artifacts and verified dependencies. CI must not silently deploy, mutate production or rotate production credentials without an explicitly configured deployment workflow. Never claim tests were run or releases published without verified evidence.
 
+### Supply chain and artifact integrity
+
+Maintain an SPDX or CycloneDX SBOM for distributed artifacts, dependency/license inventory, pinned Go toolchain and dependency checksums, and documented third-party notices. Review dependency additions for maintenance, security, license and offline impact. Use protected CI credentials with least privilege, reviewed workflow changes and pinned third-party actions where applicable. Do not expose release secrets to untrusted pull requests.
+
+Record build provenance linking source commit, toolchain, build configuration, CI identity and artifact digest; use an established attestation/signing mechanism when distribution trust requires it. Use SLSA as guidance, not an unverified level claim. Verify signatures against explicitly trusted keys and define key rotation/revocation, including offline verification policy. A checksum detects corruption but does not establish publisher authenticity. Test the actual published binary/image and package artifacts; do not label a build reproducible without comparison evidence. Document vulnerability response, artifact withdrawal and safe upgrade/recovery procedures.
+
 ## Testing
 
 Testing must validate architectural boundaries, not just functions.
@@ -3471,6 +3596,12 @@ Also verify first-run concurrency, credential hashing and recovery, account enum
 Minimum security and lifecycle tests should run without invented business Modules. Use narrow technical fixtures to prove contracts where necessary. Test accessibility and keyboard navigation of login, account and administration pages. Test offline startup if required and verify no unapproved network calls.
 
 Add a test matrix for each development stage. Use Go formatting, go vet, go test, go test -race where feasible and govulncheck. Database integration tests should use a real dedicated PostgreSQL database when that stack is selected (e.g. APP_TEST_DATABASE_URL); never point tests at production. Explicitly report skipped database tests instead of claiming integration validation. Include duplicate/reserved IDs, route pattern collisions and disabled routes, dependency tie ordering, illegal lifecycle transitions, migrations with checksum and lock conflicts, child-theme resolution/cycles, invalid tokens, settings validation, typed region/filter order and errors, and recovery without optional Modules.
+
+### Standalone and scaling release test matrix
+
+For every advertised standalone distribution, verify clean install, preflight failure, first setup, restart without reinitialization, persistent volumes/paths, non-root execution, proxy/TLS behavior, offline startup, upgrade from supported versions, interrupted upgrade recovery, backup restore on a clean host, and clean removal without implicit data deletion. Verify a second Core cannot accidentally operate on the same single-instance installation. Exercise DB outage/recovery, full disk or quota, invalid configuration, unavailable optional Module, bounded graceful shutdown and forced termination.
+
+Use the Scaling Engineering workload and acceptance budgets to test bounded concurrency, memory/goroutine stability, DB pool saturation, queue backpressure, rate limits, large datasets and sustained operation. Add targeted Go fuzz tests for untrusted manifests, archive paths, parsers and protocol inputs. Run security and load tests only against authorized isolated environments. Report hardware, dataset, configuration, artifact version and actual results. Multi-instance/HA tests are mandatory only before claiming that capability, not a prerequisite for standalone release.
 
 ## Documentation — arc42-Inspired Architecture Description
 
@@ -3647,6 +3778,8 @@ Next stage proposal:
 ```
 Wait for owner approval before beginning the next stage unless the owner explicitly authorized continuous execution. Do not repeat an unchanged failing command or enter an indefinite retry loop. Identify the blocker, evaluate the smallest safe alternative, and report when work is blocked.
 
+Apply the standalone and scaling requirements throughout the stages: agree workload and resource budgets in Stage A; record single-active-instance topology, persistence, installation ownership and future scale-out constraints in Stage B; implement bounded HTTP/DB behavior, startup/shutdown and configuration preflight with Core; verify real standalone artifacts, backup/restore and security controls before production release. Establish a measured performance baseline before optimizing. Add horizontal scaling or HA as a separately approved milestone only after the scale-out gate is justified. Security and recovery are continuous requirements, not final-stage cleanup.
+
 ## Minimum Viable Foundation
 
 The first usable platform does not need every feature described above.
@@ -3693,6 +3826,8 @@ Themes:
 - basic validation
 
 Everything else is added because requirements justify it.
+
+The minimum foundation includes a documented standalone installation path, validated configuration, persistent storage, safe first-run initialization, single-active-instance enforcement, bounded request/DB/worker behavior, graceful shutdown, health diagnostics and tested recovery. Before production use, establish actual resource and workload budgets, security baseline and supported upgrade path. Do not require multi-node operation, clustering, distributed queues or a marketplace to complete the standalone foundation.
 
 ## Architectural Acceptance Criteria
 
@@ -3780,6 +3915,17 @@ Additional mandatory acceptance checks:
 - A tested recovery procedure exists for credentials, configuration, packages and persistent data.
 - The Admin UI shows real operational state and only supported actions.
 - The repository contains explicit architecture, test, release and compatibility rules; optional capabilities are not marked as implemented before validation.
+
+### Standalone and scaling acceptance gates
+
+- One supported standalone installation can boot, authenticate, administer, load compatible packages, restart and recover with PostgreSQL and no mandatory external infrastructure or Internet connection.
+- A second active Core cannot accidentally mutate the same standalone installation; startup, migration and maintenance ownership are enforced.
+- Native/container deployment documentation matches the actual tested artifacts, runtime permissions, configuration and persistent paths. No untested installation method is advertised.
+- Resource limits, overload behavior, DB connection budgets and shutdown deadlines are documented and verified. Optional Module failure does not unnecessarily disable Core.
+- Capacity claims include measured workload, hardware, dataset, versions and results; no arbitrary throughput or availability promise.
+- Backup restore is tested on a clean environment with required data, package state and recovery secrets. Supported upgrade paths and downtime limitations are explicit.
+- Release artifacts have integrity metadata, dependency/license inventory, SBOM and applicable provenance/signing evidence; security and compatibility policies identify actual supported versions.
+- Multi-instance, rolling upgrades, HA and untrusted executable isolation are not claimed unless their separate verification gates pass. Deferred capabilities are clearly marked.
 
 ## Strict Anti-overengineering Rules
 
@@ -3892,9 +4038,17 @@ Consult the relevant primary documentation for the actually selected versions ra
 
 They are references for implementation decisions, not requirements to reproduce those products. Validate supported versions and licenses. State default technology choices as recommendations unless fixed by the actual project. Record unresolved topics and high-impact trade-offs in ADRs; do not claim a contract, tool, feature or deployment exists before it is implemented.
 
+Additional implementation references for the v5.0 operational requirements (consult the current selected versions; this list is not a claim of fresh external research or certification):
+- Go diagnostics and runtime: https://go.dev/doc/diagnostics and https://pkg.go.dev/runtime/debug
+- PostgreSQL monitoring and backup: https://www.postgresql.org/docs/current/monitoring.html and https://www.postgresql.org/docs/current/backup.html
+- systemd execution and resource controls: https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html and https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html
+- SLSA: https://slsa.dev/
+- SPDX and CycloneDX: https://spdx.dev/ and https://cyclonedx.org/
+- OWASP secure development and verification: https://owasp.org/www-project-application-security-verification-standard/
+
 ## Reference Research — Source-to-Decision Map
 
-The following primary references were reviewed on 2026-12-19 for this blueprint revision. They are selected for relevance, not ranked as universally best. The design above is an adaptation for a small-to-growing Go platform. Do not import every pattern, technology or organizational practice from these systems.
+The following primary references were recorded as reviewed on 2026-12-19 in the v4.0 blueprint. The v5.0 operational additions are architectural recommendations; their implementation references are listed separately above and must be validated for the selected versions. They are selected for relevance, not ranked as universally best. The design above is an adaptation for a small-to-growing Go platform. Do not import every pattern, technology or organizational practice from these systems.
 
 | Primary source | Adopted principle | Deliberate limit |
 |---|---|---|
@@ -3949,6 +4103,6 @@ Keep runtime extension mechanisms controlled.
 
 Keep security claims technically accurate.
 
-Keep operations understandable.
+Keep operations understandable. Standalone is the reference deployment; scale vertically and measure first. Scale out only after a justified and verified design.
 
 Allow the platform to grow through Modules and Themes without turning Core into the application itself.
