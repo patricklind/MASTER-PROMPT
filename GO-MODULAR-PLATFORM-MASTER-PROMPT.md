@@ -1,8 +1,8 @@
-# Universal Go Platform Architecture — Master Blueprint v5.0
+# Universal Go Platform Architecture — Master Blueprint v5.1
 
 Complete software architecture and engineering recipe for a modular Go platform: Core, Backend, Frontend, API, Admin, Modules, Integrations, Themes, Data, Security and Operations.
 
-Status: reference blueprint, not an implemented product. The logical architecture, technical layers, deployment units and installable package types are distinct concepts. Version 5.0 establishes standalone-first deployment, measurable scaling, explicit operational limits, secure release and lifecycle engineering. Requirements are not evidence of implementation.
+Status: reference blueprint, not an implemented product. The logical architecture, technical layers, deployment units and installable package types are distinct concepts. Version 5.1 adds a PostgreSQL reference data model and SQL/ER diagram requirements to the v5.0 standalone-first deployment, measurable scaling, explicit operational limits, secure release and lifecycle engineering. Requirements are not evidence of implementation.
 
 You are acting as a principal software architect and senior Go engineer.
 
@@ -3294,13 +3294,311 @@ Test actual browser workflows with realistic fixtures, not only component snapsh
 
 ## Data Architecture, Privacy and Consistency
 
-Retain the existing owner-specific storage and migration rules. Create an actual data catalog for the product: owner, purpose, sensitivity, source of truth, schema, lifecycle, retention, access, backup and deletion obligations. Draw an ER diagram only for real entities. Do not invent a universal data model for unspecified business functionality.
+Retain the existing owner-specific storage and migration rules. Create an actual data catalog for the product: owner, purpose, sensitivity, source of truth, schema, lifecycle, retention, access, backup and deletion obligations. Use the PostgreSQL Data Model section as a proposed reference for already required platform capabilities. Produce actual project ER diagrams only for selected entities; do not invent a universal data model for unspecified business functionality.
 
 Define transaction boundaries and invariants. Use database constraints for uniqueness, references and integrity where appropriate; do not rely solely on UI validation. Choose isolation/locking deliberately for concurrent writes. Use parameterized queries, bounded result sets, indexes justified by query plans and migration tests. Avoid cross-owner cascades that make uninstall or recovery unsafe.
 
 For cross-owner workflows, prefer explicit synchronous contracts when one operation suffices. Where a distributed workflow is required, define state, compensations, idempotency and reconciliation; do not pretend remote writes roll back with a local transaction. Use an outbox only for required durable delivery. Cache only measured bottlenecks; define invalidation, authorization and stale-data behavior.
 
 Classify sensitive data, minimize collection and logs, enforce retention and deletion policies, document export/access rights and backups containing deleted data. If multitenancy is required, decide isolation model and enforce tenant scope at every relevant boundary; do not add tenant complexity to a single-tenant product without a requirement. Never claim legal compliance solely because a control exists.
+
+## PostgreSQL Data Model — ER Diagrams and Schema Engineering
+
+The following diagrams are proposed logical reference models for the platform capabilities already defined in this recipe. They are not existing tables, a complete physical schema, or instructions to implement optional capabilities without requirements. Derive the actual SQL schema from the selected scope and ADRs. Keep Core, Admin, Modules and Themes as the four ownership areas; Admin uses Core management services and does not own a duplicate identity or package database.
+
+### SQL01 — Database ownership and access boundaries
+
+```mermaid
+flowchart TB
+    A[Admin / Frontend / REST API] --> C[Core application services]
+    B[Trusted built-in Module] --> C
+    E[External Module process] -->|Scoped RPC| C
+    C -->|Core runtime role| CORE
+    B -->|Owned data access| MA
+    E -->|Optional restricted DB role| MB
+    MIG[Authorized migration runner] -->|Scoped DDL privileges| CORE
+    MIG -->|Scoped DDL privileges| MA
+    MIG -->|Scoped DDL privileges| MB
+    subgraph DB[One PostgreSQL database by default]
+        CORE[(Core schema)]
+        MA[(Module A schema)]
+        MB[(Module B schema)]
+    end
+    C -->|Authorized public contracts| B
+```
+
+Module A and B are abstract ownership boundaries, not proposed business Modules. Schema names are illustrative. Schemas organize data and enable grants; they are not security sandboxes by themselves. Trusted built-in Modules sharing a process or privileged connection cannot be isolated by naming conventions. External Modules must not receive Core database credentials. Prefer authorized RPC for shared data; use dedicated database identities only when justified. Separate runtime DML roles from migration/DDL roles, revoke unnecessary PUBLIC privileges, constrain search_path and qualify identifiers. Use a distinct owner role where appropriate; do not make ordinary runtime roles table owners or superusers. Do not expose PostgreSQL publicly by default.
+
+### SQL02 — Core identity and role-based authorization
+
+```mermaid
+erDiagram
+    USERS ||--o{ USER_GROUPS : joins
+    GROUPS ||--o{ USER_GROUPS : contains
+    USERS ||--o{ USER_ROLES : receives
+    ROLES ||--o{ USER_ROLES : assigned
+    GROUPS ||--o{ GROUP_ROLES : receives
+    ROLES ||--o{ GROUP_ROLES : assigned
+    ROLES ||--o{ ROLE_PERMISSIONS : grants
+    PERMISSIONS ||--o{ ROLE_PERMISSIONS : included
+    USERS {
+        uuid id PK
+        text username_normalized UK
+        text status
+        timestamptz created_at
+    }
+    GROUPS {
+        uuid id PK
+        text name UK
+    }
+    ROLES {
+        uuid id PK
+        text key UK
+    }
+    PERMISSIONS {
+        text key PK
+        text owner_key
+    }
+    USER_GROUPS {
+        uuid user_id PK, FK
+        uuid group_id PK, FK
+    }
+    USER_ROLES {
+        uuid user_id PK, FK
+        uuid role_id PK, FK
+    }
+    GROUP_ROLES {
+        uuid group_id PK, FK
+        uuid role_id PK, FK
+    }
+    ROLE_PERMISSIONS {
+        uuid role_id PK, FK
+        text permission_key PK, FK
+    }
+```
+
+Composite primary keys prevent duplicate assignments. Direct user roles are optional if group-only RBAC satisfies the product. UUIDs are a proposed stable opaque identifier choice, not a requirement to use UUIDs for every table. The permission key is namespaced and stable; owner_key is validated by the permission registry, not an unrestricted grant. Define normalization, uniqueness and deletion policy explicitly. Enforce current account status and effective permissions in server-side use cases; group membership alone is not object-level authorization. Prevent unauthorized role escalation and concurrent removal of the final usable local administrator through transactional invariants and tests.
+
+### SQL03 — Authentication, sessions and credentials
+
+```mermaid
+erDiagram
+    USERS ||--o| PASSWORD_CREDENTIALS : has
+    USERS ||--o{ SESSIONS : authenticates
+    USERS ||--o{ ACCOUNT_ACTION_TOKENS : receives
+    USERS ||--o{ EXTERNAL_IDENTITIES : links
+    USERS ||--o{ MFA_CREDENTIALS : enrolls
+    USERS {
+        uuid id PK
+    }
+    PASSWORD_CREDENTIALS {
+        uuid user_id PK, FK
+        text password_hash
+        timestamptz changed_at
+    }
+    SESSIONS {
+        uuid id PK
+        uuid user_id FK
+        bytea token_digest UK
+        timestamptz expires_at
+        timestamptz last_seen_at
+        timestamptz revoked_at
+    }
+    ACCOUNT_ACTION_TOKENS {
+        uuid id PK
+        uuid user_id FK
+        bytea token_digest UK
+        text purpose
+        timestamptz expires_at
+        timestamptz consumed_at
+    }
+    EXTERNAL_IDENTITIES {
+        uuid id PK
+        uuid user_id FK
+        text issuer
+        text subject
+    }
+    MFA_CREDENTIALS {
+        uuid id PK
+        uuid user_id FK
+        text method
+        timestamptz enrolled_at
+    }
+```
+
+Local password credentials are optional per user, but local administrative recovery remains mandatory. External identity and MFA tables are conditional. Enforce UNIQUE (issuer, subject) for OIDC; other federation methods require their own stable identity mapping. Do not link identities solely by email. Password hashes use a supported adaptive hashing format; session and action tokens store non-recoverable digests, not bearer secrets. Consume action tokens atomically, verify purpose and expiry, and revoke affected sessions according to policy. MFA storage is method-specific: WebAuthn public credential data, encrypted TOTP secrets and hashed recovery codes must not be conflated into a plaintext generic secret column. A credential ID, status and method-specific data/constraints must be defined in the physical model if implemented.
+
+### SQL04 — Optional service accounts and API tokens
+
+```mermaid
+erDiagram
+    SERVICE_ACCOUNTS ||--o{ SERVICE_ACCOUNT_ROLES : receives
+    ROLES ||--o{ SERVICE_ACCOUNT_ROLES : assigned
+    SERVICE_ACCOUNTS ||--o{ SERVICE_API_TOKENS : owns
+    SERVICE_API_TOKENS ||--o{ SERVICE_TOKEN_SCOPES : limits
+    PERMISSIONS ||--o{ SERVICE_TOKEN_SCOPES : references
+    SERVICE_ACCOUNTS {
+        uuid id PK
+        text name UK
+        text status
+    }
+    ROLES {
+        uuid id PK
+    }
+    PERMISSIONS {
+        text key PK
+    }
+    SERVICE_ACCOUNT_ROLES {
+        uuid service_account_id PK, FK
+        uuid role_id PK, FK
+    }
+    SERVICE_API_TOKENS {
+        uuid id PK
+        uuid service_account_id FK
+        bytea token_digest UK
+        timestamptz expires_at
+        timestamptz revoked_at
+    }
+    SERVICE_TOKEN_SCOPES {
+        uuid token_id PK, FK
+        text permission_key PK, FK
+    }
+```
+
+Implement only if noninteractive API access is required. Token permissions are the intersection of explicitly granted token scope and current account permissions; empty scope denies by default. Human personal tokens, if required, must have an explicit human owner and equivalent scope checks. Module execution identity is distinct from human and service-account identity. Never implement an unconstrained polymorphic owner ID that bypasses referential integrity.
+
+### SQL05 — Shared package registry, Module and Theme lifecycle
+
+```mermaid
+erDiagram
+    PACKAGES ||--o{ PACKAGE_RELEASES : has
+    PACKAGES ||--o| MODULES : specializes
+    PACKAGES ||--o| THEMES : specializes
+    PACKAGES ||--o| INSTALLATIONS : installed_as
+    PACKAGE_RELEASES ||--o| INSTALLATIONS : selected_release
+    PACKAGE_RELEASES ||--o{ RELEASE_DEPENDENCIES : declares
+    PACKAGES ||--o{ RELEASE_DEPENDENCIES : required_package
+    PACKAGES ||--o{ PACKAGE_OPERATIONS : history
+    THEMES o|--o{ THEMES : parent_of
+    PACKAGES {
+        text id PK
+        text type
+    }
+    PACKAGE_RELEASES {
+        uuid id PK
+        text package_id FK
+        text version
+        text manifest_digest
+        text artifact_digest
+    }
+    MODULES {
+        text package_id PK, FK
+        text runtime_mode
+    }
+    THEMES {
+        text package_id PK, FK
+        text parent_id FK
+    }
+    INSTALLATIONS {
+        text package_id PK, FK
+        uuid release_id FK
+        text lifecycle_state
+    }
+    RELEASE_DEPENDENCIES {
+        uuid release_id PK, FK
+        text required_package_id PK, FK
+        text version_constraint
+        boolean optional
+    }
+    PACKAGE_OPERATIONS {
+        uuid id PK
+        text package_id FK
+        text operation
+        text state
+        timestamptz started_at
+        timestamptz finished_at
+    }
+```
+
+This is one possible normalized model, not a requirement for seven independent services. Enforce package type = module or theme, exactly one matching subtype for each registered package, and UNIQUE (package_id, version). Use a composite foreign key or equivalent enforced invariant so an installation cannot select another package's release. Dependency target IDs can reference catalog entries that are not installed; reject unresolved required dependencies and incompatible versions at activation. A catalog entry is not proof of installation. Theme parent selection and compatibility must be validated against the selected release; a nullable parent_id is illustrative and may instead be derived from immutable release metadata. Reject dependency and Theme inheritance cycles. Keep installed/enabled state separate from observed process health. Store immutable manifest metadata and artifact digests; do not execute or expose an artifact based solely on a database row. Uninstallation removes active installation state without implicitly deleting Module-owned data or operation history. Built-in packages can use the same registry without requiring an external executable artifact.
+
+### SQL06 — Configuration, migrations and audit records
+
+```mermaid
+erDiagram
+    DATA_OWNERS ||--o{ SCHEMA_MIGRATIONS : owns
+    DATA_OWNERS ||--o{ SETTINGS : owns
+    DATA_OWNERS ||--o{ AUDIT_EVENTS : emits
+    DATA_OWNERS {
+        text key PK
+    }
+    SCHEMA_MIGRATIONS {
+        text owner_key PK, FK
+        text version PK
+        text checksum
+        timestamptz applied_at
+    }
+    SETTINGS {
+        text owner_key PK, FK
+        text key PK
+        jsonb value
+        bigint revision
+        timestamptz updated_at
+    }
+    AUDIT_EVENTS {
+        uuid id PK
+        text owner_key FK
+        text actor_kind
+        text actor_ref
+        text action
+        text target_ref
+        text outcome
+        timestamptz occurred_at
+    }
+```
+
+DATA_OWNERS is a conceptual stable owner registry (Core or Module); it can be represented by an existing registry instead of another table. Admin uses Core-owned management operations. Preserve owner/migration history after package uninstall. Record only successfully applied transactional migrations in the applied history; maintain a separate durable operation journal for interrupted or nontransactional operations where required. Do not edit historical checksums. Settings are typed and schema-validated by their owner; JSONB is appropriate for bounded configuration, not a replacement for relational business tables. Secrets use protected references or encrypted storage under an explicit key policy, not unrestricted JSONB. Revision checks can prevent lost updates. Audit actor/target references may be immutable snapshots rather than live foreign keys so retention and account deletion do not destroy history; minimize personal data and never store credentials in audit records. Define retention and restricted write/read roles.
+
+### SQL07 — Migration and schema publication sequence
+
+```mermaid
+sequenceDiagram
+    participant O as Authorized operator
+    participant C as Core lifecycle manager
+    participant P as PostgreSQL
+    participant M as Scoped migration runner
+    O->>C: Request install or upgrade
+    C->>C: Verify package and compatibility
+    C->>P: Acquire maintenance ownership
+    C->>P: Read owner migration history
+    C->>C: Check backup, schema and migration plan
+    C->>M: Apply approved pending migrations
+    M->>P: Execute scoped DDL and record history
+    alt All checks succeed
+        C->>C: Validate and publish new active state
+        C->>P: Release maintenance ownership
+        C-->>O: Report verified result
+    else Failure or interrupted operation
+        C->>C: Keep unavailable state or reconcile safely
+        C->>P: Record recoverable operation state
+        C-->>O: Report failure and recovery requirements
+    end
+```
+
+The sequence is conceptual; the actual transaction boundaries, lock lifetime and release/recovery behavior must be documented. A PostgreSQL transaction cannot atomically commit filesystem changes or external side effects. Use staged artifacts and a durable journal; reconcile on restart. Do not activate a new version after failed migrations or assume old code remains compatible after committed schema changes. Release ownership on safe completion/failure; session-level locks also disappear on connection loss, which must be handled explicitly.
+
+### Physical SQL design and verification requirements
+
+- Maintain a conceptual ERD, a logical ERD with cardinality and optionality, and a physical PostgreSQL schema derived from reviewed migrations. Split diagrams by owner/domain rather than drawing an unreadable all-table graph.
+- Document schema-qualified table/column names, PostgreSQL types, primary/foreign keys, unique/check/not-null constraints, defaults, indexes, foreign-key delete/update behavior, grants, data classification and retention. Use explicit constraints for invariants; choose UUID, identity/bigint or natural keys based on actual access patterns. Use timestamptz for instants; distinguish dates and local civil times.
+- Prefer normalized relational models for identity, authorization, package lifecycle and owned business data. Use JSONB for validated flexible metadata only when appropriate. Do not use generic EAV as the default. Do not store plaintext passwords, bearer tokens or secret keys in ordinary records.
+- Index frequently queried foreign keys and access paths when justified; PostgreSQL does not automatically index referencing FK columns. Primary/unique constraints already create supporting unique indexes. Verify index choices using representative query plans, write costs and actual data volumes. Use explicit stable pagination and bounded queries.
+- Choose transaction isolation and locking for each invariant; use constraints, atomic updates, optimistic revisions or row locks where appropriate. Handle serialization/deadlock retries only when safe. Define lock order and timeout budgets. Test concurrent bootstrap, last-admin protection, role changes, token consumption and package activation.
+- Avoid cross-Module private-table foreign keys by default. If a deliberately shared reference is required, define its public contract, ownership, retention and uninstall behavior. No cascading deletion across ownership boundaries without an approved explicit policy. Do not introduce multi-tenancy, partitioning, replicas or sharding without a requirement and design.
+- Keep versioned migrations as the authoritative physical schema; generate or verify diagrams against a migrated disposable PostgreSQL instance. Maintain a schema snapshot or data dictionary for review, not a second hand-maintained schema authority. Use Mermaid ER diagrams in Markdown; optionally generate DBML or SVG from the same verified schema. Never include production data or secrets in generated documentation.
+- Test migrations on empty and supported previous schemas, with representative volume, permissions, lock timeouts, failure recovery and backup/restore. Verify runtime roles cannot perform unauthorized DDL or access other owners' data. Document destructive changes, data backfills, compatibility windows and rollback limits.
+- For each real Module, require its own ERD, owned migrations, table/column dictionary, query/index review, access model and retention/backup/uninstall policy when it persists data. Modules without persistent data explicitly declare that fact.
+- Do not implement all illustrative tables merely to match a diagram. Optional identity methods, service accounts, package catalogs and advanced audit storage are implemented only when justified. Replace these reference diagrams with the actual project-specific model as implementation progresses.
 
 ## Security Architecture and Verification
 
@@ -3622,7 +3920,7 @@ Maintain one coherent architecture description alongside source. Use arc42 as a 
 | 11. Risks and technical debt | Known limitations, mitigations, owners and review dates |
 | 12. Glossary | Consistent vocabulary, especially ownership vs layer vs package vs deployment |
 
-Also maintain API contract, Module developer handbook, Theme guide, operator runbooks, migration/upgrade guide, test evidence and release notes where applicable. Use diagrams for real boundaries and runtime behavior; update them with the change that affects them. Do not draw every class. Keep one authoritative location per rule and link to it instead of copying conflicting versions.
+Also maintain API contract, Module developer handbook, Theme guide, operator runbooks, migration/upgrade guide, test evidence and release notes where applicable. Maintain owner-specific ER diagrams, schema dictionary and migration-derived physical schema as defined in PostgreSQL Data Model. Use diagrams for real boundaries and runtime behavior; update them with the change that affects them. Do not draw every class. Keep one authoritative location per rule and link to it instead of copying conflicting versions.
 
 ADR format: ID, title, status, date, context, constraints, considered alternatives, decision, rationale, positive/negative consequences, verification and superseding decision if any. Record important, risky or hard-to-reverse choices; not every small refactor.
 
@@ -3915,6 +4213,12 @@ Additional mandatory acceptance checks:
 - A tested recovery procedure exists for credentials, configuration, packages and persistent data.
 - The Admin UI shows real operational state and only supported actions.
 - The repository contains explicit architecture, test, release and compatibility rules; optional capabilities are not marked as implemented before validation.
+
+### Database model acceptance gates
+
+- Actual ER diagrams and data dictionary match the selected schema and applied migrations; optional reference entities are not falsely reported as implemented.
+- PK/FK/unique/check constraints, owner boundaries, grants, credential storage, deletion rules and critical transaction invariants are verified against PostgreSQL.
+- Every persistent Module has documented data ownership, schema/migrations, access, retention and uninstall behavior; diagrams contain no production data or secrets.
 
 ### Standalone and scaling acceptance gates
 
