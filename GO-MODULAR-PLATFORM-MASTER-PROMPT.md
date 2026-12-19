@@ -1,4 +1,4 @@
-# Universal Go Platform Architecture — Master Blueprint v3.0
+# Universal Go Platform Architecture — Master Blueprint v3.1
 
 Modular web application foundation: Core, Admin, Modules and Themes.
 
@@ -102,6 +102,286 @@ Do not expose them to administrators as unrelated extension categories.
 The administrator should see "Modules", regardless of whether a module is built-in or external.
 
 Internally, the platform may record its runtime mode.
+
+
+## Architecture Diagrams — Normative Boundaries and Illustrative Flows
+
+These Mermaid diagrams describe the intended architecture, not deployed software. The four architectural parts and two package types are unchanged. Diagram nodes such as supervisor, registry, SDK and package manager are internal responsibilities, not additional architectural parts. Optional paths apply only when the corresponding capability is required and implemented. Keep diagrams synchronized with the implementation and ADRs.
+
+### D01 — Platform context and ownership
+
+```mermaid
+flowchart TB
+    U[Browser / API client] --> HTTP[Core HTTP server]
+    O[Authorized operator / CLI] --> MGMT[Core management services]
+    subgraph FOUNDATION["Trusted foundation"]
+        HTTP --> IAM[Core identity and authorization]
+        HTTP --> ADMIN[Admin control plane]
+        ADMIN --> MGMT
+        MGMT --> MM[Module manager]
+        MGMT --> TM[Theme manager]
+        MM --> REG[Registries and public contracts]
+        MM --> SUP[External process supervisor]
+        TM --> SHELL[Application shell and renderer]
+        REG --> SHELL
+        IAM --> DB[(PostgreSQL)]
+        MGMT --> DB
+    end
+    REG --> BI[Built-in Modules]
+    SUP <-->|Versioned local RPC| EXT[External Modules]
+    TM --> TH[Runtime Theme packages]
+    BI --> OWN[Module-owned data]
+    EXT --> OWN
+    ADMIN --> FALLBACK[Embedded trusted Admin appearance]
+```
+
+### D02 — Execution and trust boundaries
+
+```mermaid
+flowchart LR
+    subgraph HOST["Trusted Go application process"]
+        C[Core / Admin]
+        B[Built-in Module code]
+        C <-->|Public Go SDK| B
+        G[RPC gateway and supervisor]
+        C --> G
+    end
+    subgraph PROC["External Module process"]
+        P[Module executable]
+        S[Module services]
+        P --> S
+    end
+    G <-->|Authenticated local RPC| P
+    S --> M[(Scoped Module storage)]
+    C --> D[(Core-owned storage)]
+    T[Declarative Theme assets] --> R[Trusted renderer]
+    C --> R
+    R --> V[Browser]
+```
+
+A process boundary contains ordinary crashes; it does not prevent malicious code from accessing resources available to its OS identity. Real isolation requires enforced OS restrictions. Built-in Modules share the process and its privileges. Theme content is rendered by trusted code under the documented Theme policy.
+
+### D03 — Dependency graph and activation order
+
+```mermaid
+flowchart TD
+    C[Core public contracts] --> A[Module A]
+    A --> B[Module B requires A]
+    A --> D[Module D requires A]
+    B --> E[Module E requires B]
+    D -. Optional service if enabled .-> E
+```
+
+Arrows point from prerequisite to dependent. Resolve required dependencies first; reject required cycles. Optional edges do not silently become required dependencies. Stable tie-breaks determine ordering; disable and shutdown use reverse required dependency order.
+
+### D04 — Module administrative lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Discovered
+    Discovered --> Validated: metadata and trust checks
+    Validated --> Installed: stage and commit package
+    Installed --> Activating: authorized enable
+    Disabled --> Activating: authorized enable
+    Activating --> Enabled: migrations start and publish succeed
+    Activating --> Failed: validation or start fails
+    Enabled --> Disabling: authorized disable
+    Enabled --> Failed: runtime failure after retry policy
+    Disabling --> Disabled: withdraw and drain
+    Disabling --> Failed: stop or reconciliation fails
+    Failed --> Disabled: reconcile safely
+    Installed --> Uninstalled: dependency checks
+    Disabled --> Uninstalled: dependency checks
+    Uninstalled --> Installed: compatible reinstall
+    Uninstalled --> DataRemoved: separate confirmed purge
+```
+
+This is a conceptual operation-state view. Persist desired state, installed version, operation progress and observed health separately; never infer that an installed or enabled package is healthy. An incompatible package cannot activate. An uninstall does not purge data.
+
+### D05 — Package installation and enablement
+
+```mermaid
+sequenceDiagram
+    actor A as Administrator
+    participant M as Management service
+    participant P as Package validator
+    participant R as Registry
+    participant S as Supervisor
+    A->>M: Inspect package
+    M->>P: Read bounded metadata without executing
+    P-->>M: Compatibility, trust and dependency plan
+    M-->>A: Plan and warnings
+    A->>M: Authorize installation
+    M->>P: Stage and verify immutable artifacts
+    M->>R: Persist installed and disabled state
+    M-->>A: Installed, not active
+    A->>M: Authorize enable
+    M->>R: Lock operation and validate prerequisites
+    M->>M: Apply approved migrations
+    M->>S: Start external process and negotiate
+    S-->>M: Identity, contracts and readiness
+    M->>M: Validate and stage contributions
+    alt All checks succeed
+        M->>R: Publish active contributions
+        M-->>A: Enabled
+    else Any check fails
+        M->>S: Stop or quarantine process
+        M->>R: Record failure and withdraw contributions
+        M-->>A: Recovery guidance
+    end
+```
+
+For built-in Modules, the trusted in-process lifecycle replaces process startup. A failed enable may leave successfully applied migrations; do not promise database rollback.
+
+### D06 — External process handshake
+
+```mermaid
+sequenceDiagram
+    participant S as Core supervisor
+    participant G as Core RPC gateway
+    participant P as Module process
+    S->>S: Verify executable and allocate private runtime
+    S->>P: Spawn without shell using scoped bootstrap
+    S->>G: Register expected process identity
+    P->>G: Establish authenticated local channel
+    G->>P: Negotiate supported protocol and challenge
+    P-->>G: Identity, version and supported capabilities
+    G->>G: Verify package identity and peer credentials
+    G->>P: Initialize granted capabilities and config
+    P-->>G: Registration descriptors
+    G->>G: Validate namespaces and permissions
+    G->>P: Start and check readiness
+    P-->>G: Ready
+    G-->>S: Eligible for activation
+```
+
+The exact transport direction may differ in the implementation. A nonce alone is not authentication. Bind the channel to the expected executable/process identity and enforce peer authentication and permissions.
+
+### D07 — Permission-aware request into an external Module
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant H as Core HTTP gateway
+    participant A as Core authorization
+    participant M as External Module
+    participant D as Module-owned data
+    U->>H: Request registered Module route
+    H->>A: Verify session, permission and scope
+    alt Denied or Module inactive
+        H-->>U: Appropriate denial or unavailable response
+    else Authorized
+        H->>M: Typed operation and scoped actor context
+        M->>M: Validate operation and resource scope
+        M->>D: Parameterized scoped query
+        D-->>M: Authorized result
+        M-->>H: Typed response or bounded error
+        H->>H: Validate and render trusted response
+        H-->>U: HTML or documented API response
+    end
+```
+
+### D08 — Data ownership and service boundaries
+
+```mermaid
+flowchart LR
+    A[Module A] --> AD[(A-owned schema)]
+    B[Module B] --> BD[(B-owned schema)]
+    C[Core] --> CD[(Core-owned schema)]
+    B -->|Declared dependency and public contract| AS[A public service]
+    AS --> A
+    B -->|Scoped identity / authorization request| C
+    A -->|Scoped identity / authorization request| C
+```
+
+Do not grant Module B direct write access to Module A's private schema. A shared physical PostgreSQL instance is not equivalent to shared unrestricted credentials.
+
+### D09 — Hooks, events and transaction boundary
+
+```mermaid
+flowchart TD
+    REQ[Authorized operation] --> HOOK[Optional typed synchronous hook]
+    HOOK -->|Reject| ERR[Return controlled error]
+    HOOK -->|Accept| TX[Owner transaction]
+    TX -->|Rollback| ERR
+    TX -->|Commit| EVENT[Publish completed event]
+    EVENT --> SUB[Authorized subscribers]
+    SUB --> LOG[Handle or record subscriber failure]
+```
+
+If durable delivery is required, persist the event in an outbox in the same transaction and deliver asynchronously. Otherwise document the in-memory loss window. Subscribers cannot retroactively veto committed operations.
+
+### D10 — Theme resolution and fallback
+
+```mermaid
+flowchart TD
+    REQ[Application render] --> ADMIN{Protected Admin?}
+    ADMIN -->|Yes| BUILTIN[Embedded trusted appearance]
+    ADMIN -->|No| ACTIVE{Active Theme valid?}
+    ACTIVE -->|No| BUILTIN
+    ACTIVE -->|Yes| CHILD[Resolve active Theme tokens and assets]
+    CHILD --> PARENT[Resolve missing allowed values from parent]
+    PARENT --> DEFAULT[Resolve remaining values from embedded defaults]
+    DEFAULT --> OVERRIDE[Apply validated administrator overrides]
+    OVERRIDE --> RENDER[Render trusted shell]
+    BUILTIN --> RENDER
+```
+
+Only explicitly permitted overrides participate. A Theme failure must not block authentication or recovery.
+
+### D11 — Module update and recovery
+
+```mermaid
+flowchart TD
+    START[Requested update] --> PLAN[Verify compatibility and migration plan]
+    PLAN --> BACKUP[Verify required backup]
+    BACKUP --> STAGE[Stage immutable new package]
+    STAGE --> DRAIN[Withdraw routes and drain old runtime]
+    DRAIN --> MIG[Apply approved migrations]
+    MIG --> NEW[Start new runtime and validate]
+    NEW --> OK{Ready and compatible?}
+    OK -->|Yes| COMMIT[Commit active version and publish]
+    OK -->|No| SAFE{Old code compatible with current schema?}
+    SAFE -->|Yes| OLD[Restore old runtime and validate]
+    SAFE -->|No| REC[Keep Module inactive and enter controlled recovery]
+    OLD --> DONE[Report update failure and outcome]
+    REC --> DONE
+```
+
+Failures at any stage must be persisted and reconciled; do not blindly repeat migrations. Restore of persistent data is a separate authorized operation.
+
+### D12 — Independent Module development and release
+
+```mermaid
+flowchart LR
+    SPEC[Real requirement] --> CONTRACT[Select public SDK and protocol]
+    CONTRACT --> CODE[Implement Module in own repository]
+    CODE --> TEST[Unit, contract and integration tests]
+    TEST --> BUILD[Build target executable]
+    BUILD --> PKG[Manifest, assets, migrations and checksums]
+    PKG --> TRUST[Sign or approve trusted artifact]
+    TRUST --> RELEASE[Versioned Module release]
+    RELEASE --> STAGE[Install into staging Core]
+    STAGE --> ACCEPT[Verify enable, update and disable]
+    ACCEPT --> PROD[Authorized production deployment]
+```
+
+### D13 — Startup and recovery
+
+```mermaid
+flowchart TD
+    BOOT[Start Core] --> CFG[Validate deployment config]
+    CFG --> DB[Check database and Core schema]
+    DB --> IAM[Initialize identity and Admin]
+    IAM --> MODE{Recovery mode?}
+    MODE -->|Yes| SAFE[Embedded Admin, no optional Module activation]
+    MODE -->|No| GRAPH[Resolve enabled Module graph]
+    GRAPH --> ACT[Activate in dependency order]
+    ACT --> HEALTH[Report per-Module state]
+    HEALTH --> READY[Core readiness based on mandatory services]
+    SAFE --> READY
+```
+
 
 ## Non-negotiable Simplicity Rule
 
@@ -765,6 +1045,460 @@ Store those definitions under version control.
 Never maintain separate handwritten client/server structures that can silently diverge.
 
 Define request size limits, concurrency limits, cancellation, deadlines, backpressure, peer authentication, transport permissions and capability negotiation. Verify module identity against the package registry and process handshake; treat all RPC inputs as untrusted. Do not grant the local socket to unrelated OS users. Use narrowly scoped authorization context for delegated user actions. Document error codes and the difference between retriable and permanent errors. Protocol compatibility tests must exercise supported old/new peer versions, unknown fields, timeouts and malformed messages.
+
+
+## External Module / Plugin Development Handbook
+
+In this blueprint, the word plugin means an independently installable external Module. It is not a third package type. This section specifies how an engineer designs, implements, tests, packages and operates one. It is a recipe for a future platform and its SDK, not a claim that the commands, Go imports, RPC services or package format already exist. Use test-only fixtures to prove the contracts; do not invent production business features.
+
+### 1. Select the execution model before writing code
+
+| Criterion | Built-in Module | External Module (plugin) |
+|---|---|---|
+| Distribution | Main application binary | Separate immutable package |
+| New Go code | Rebuild and deploy Core binary | Install compatible prebuilt executable |
+| Communication | Public typed Go interfaces | Versioned local RPC |
+| Failure boundary | Shared process | Separate process; supervised |
+| Trust | Fully trusted in-process code | Approved executable; actual privileges depend on OS policy |
+| Lifecycle | Register, activate, stop behavior | Install, activate, supervise, update, uninstall |
+| UI | Trusted templates and view models | Declarative descriptors by default |
+| Data | Owned tables and explicit services | Scoped storage or authorized data service |
+
+Choose built-in when deployment as part of the application is acceptable. Choose external when independent releases and installation are required. Do not use Go native plugin.Open as the default: native plugins are subject to platform, toolchain and dependency compatibility constraints and share process privileges. Do not introduce a second extension taxonomy.
+
+### 2. Establish the Module contract
+
+Before implementation, record a Module design note with:
+
+- Stable reverse-domain ID, owner, publisher, license, purpose and explicit non-goals.
+- Runtime mode, supported Core/SDK/protocol ranges and target OS/architecture.
+- Required and optional Module dependencies, including the exact public contracts consumed.
+- Owned data, migration plan, retention, backup/restore and uninstall behavior.
+- Public operations, routes, navigation, Admin settings, permissions and resource-level checks.
+- Events published/subscribed, hooks consumed/provided, UI regions and scheduled jobs only when needed.
+- Required filesystem/network/secret access, requested capabilities, trust class and operational resource budget.
+- Failure, cancellation, retry, health, upgrade and rollback behavior.
+- Contract tests and acceptance criteria.
+
+Never begin by adding arbitrary access to Core internals. If a necessary extension point is missing, propose a small versioned public contract, review its security implications, and test it before implementing the Module.
+
+### 3. Module repository and dependency direction
+
+Recommended standalone external Module repository (adapt to real requirements):
+
+```text
+module/
+  cmd/module/main.go          # process entry point and composition
+  internal/
+    module/                   # lifecycle and registration
+    service/                  # actual Module operations
+    store/                    # owned data access, if needed
+    transport/                # RPC adapter, not business logic
+    ui/                       # typed view models, if needed
+  migrations/                 # owner-scoped immutable migrations
+  assets/                     # approved local assets
+  schemas/
+    config.schema.json
+  tests/
+    contract/
+    integration/
+  manifest.json               # one selected canonical manifest format
+  go.mod
+  go.sum
+  README.md
+  CHANGELOG.md
+  LICENSE
+  SECURITY.md
+  .github/workflows/          # if GitHub CI is used
+```
+
+Use a real module path owned by the publisher. Import only the published platform SDK and generated public protocol packages; never import the Core application's internal packages. Pin compatible SDK and toolchain versions. Do not copy SDK source or generated RPC definitions into each Module. If the platform uses a monorepo, publish the public Go SDK as a separately consumable Go module when independent releases require it; keep protocol definitions canonical and versioned.
+
+```mermaid
+flowchart TD
+    ENTRY[cmd/module] --> LIFE[Lifecycle adapter]
+    LIFE --> SVC[Module service]
+    LIFE --> RPC[Public SDK and generated RPC stubs]
+    SVC --> STORE[Module-owned repository]
+    SVC --> CONTRACT[Public service interfaces]
+    RPC --> PROTO[Versioned protocol definitions]
+    CONTRACT --> SDK[Public SDK contracts]
+```
+
+### 4. Manifest and registration descriptors
+
+The manifest is inspected before the executable starts. The following JSON illustrates the existing conceptual Module manifest fields using the recommended single JSON format. It is a technical fixture, not a business Module. Use the actual versioned schema when implemented; if the platform selects YAML, use YAML consistently instead.
+
+```json
+{
+  "manifest_version": 1,
+  "id": "org.example.contract-fixture",
+  "name": "Contract Fixture",
+  "version": "1.0.0",
+  "type": "module",
+  "publisher": {"name": "Example", "license": "MIT"},
+  "compatibility": {
+    "core": ">=1.0.0 <2.0.0",
+    "module_api": ">=1.0.0 <2.0.0",
+    "rpc_protocol": [1]
+  },
+  "runtime": {
+    "mode": "external",
+    "executable": "bin/module",
+    "operating_systems": ["linux"],
+    "architectures": ["amd64"]
+  },
+  "dependencies": {"required": {}, "optional": {}, "conflicts": {}},
+  "permissions": ["module.org.example.contract-fixture.status.view"],
+  "capabilities": [],
+  "configuration": {"schema": "schemas/config.schema.json"},
+  "contributes": {
+    "routes": [],
+    "navigation": [],
+    "admin": [],
+    "events": [],
+    "hooks": [],
+    "ui_regions": []
+  },
+  "data": {"migrations": []},
+  "security": {"requested_capabilities": []}
+}
+```
+
+Do not interpret the permission string as a grant. Core owns role assignment. Do not interpret requested capabilities as actual OS sandboxing. Validate package identity, version, runtime and manifest against the registry before accepting registration. Runtime descriptors may narrow declared capabilities but cannot expand approved permissions or access. Define a canonical representation for IDs, route patterns, versions and hashes. Validate duplicate identifiers and reserved namespaces. The manifest's compatibility fields are evaluated independently.
+
+### 5. Design the public Go SDK
+
+Keep the SDK usable without importing the platform server. Separate contract types from transport adapters. The following proposed Go types illustrate a capability-oriented design; adapt them to the canonical schemas and compile/test them when implemented.
+
+```go
+package module
+
+import "context"
+
+type Module interface {
+    Manifest() Manifest
+    Register(context.Context, Registrar) error
+}
+
+type Initializer interface {
+    Initialize(context.Context, InitContext) error
+}
+
+type Starter interface {
+    Start(context.Context) error
+}
+
+type Stopper interface {
+    Stop(context.Context) error
+}
+
+type HealthChecker interface {
+    Health(context.Context) (HealthStatus, error)
+}
+
+type Registrar interface {
+    RegisterPermission(PermissionDescriptor) error
+    RegisterRoute(RouteDescriptor, Handler) error
+    RegisterNavigation(NavigationDescriptor) error
+}
+
+type Handler func(context.Context, OperationRequest) (OperationResult, error)
+```
+
+The types referenced above must be defined in the actual SDK; this is an interface sketch, not a complete compilable package. Add optional registrars for jobs, events, hooks, UI regions and migrations only when needed. A Module with no UI must not implement dummy routes. Keep service interfaces small, typed and versioned.
+
+Registration MUST stage descriptors rather than immediately mutate live global state. Validate the complete contribution set before publication. Initialization may allocate resources and validate configuration, but must not publish routes or launch uncontrolled goroutines. Start launches bounded work; Stop cancels and drains it. All lifecycle calls are bounded by context deadlines. Make repeated calls safe or return a documented invalid-state error.
+
+The external SDK adapts serializable descriptors and operation IDs to the RPC protocol; it cannot send Go function pointers across a process boundary. The built-in SDK can use Go handlers directly while sharing the same permission, route and lifecycle semantics.
+
+### 6. Define the external RPC protocol
+
+Use Protocol Buffers and gRPC as the default proposal. A platform-owned protocol is the compatibility contract. HashiCorp go-plugin may be used for process/transport plumbing if justified, but its API is not the application SDK. Do not expose unrestricted net/rpc reflection or arbitrary method dispatch.
+
+Illustrative minimal protocol slice:
+
+```proto
+syntax = "proto3";
+
+package platform.module.v1;
+
+service ModuleRuntime {
+  rpc Negotiate(NegotiateRequest) returns (NegotiateResponse);
+  rpc Initialize(InitializeRequest) returns (Registration);
+  rpc Start(StartRequest) returns (StartResponse);
+  rpc Health(HealthRequest) returns (HealthResponse);
+  rpc Invoke(InvokeRequest) returns (InvokeResponse);
+  rpc Stop(StopRequest) returns (StopResponse);
+}
+
+message NegotiateRequest {
+  string expected_module_id = 1;
+  string expected_package_version = 2;
+  repeated uint32 supported_protocol_majors = 3;
+  bytes challenge = 4;
+}
+
+message NegotiateResponse {
+  string module_id = 1;
+  string package_version = 2;
+  uint32 selected_protocol_major = 3;
+  bytes challenge_response = 4;
+  repeated string requested_capabilities = 5;
+}
+
+message InitializeRequest {
+  repeated string granted_capabilities = 1;
+  bytes validated_config_json = 2;
+  string config_schema_version = 3;
+}
+
+message RouteDescriptor {
+  string id = 1;
+  string method = 2;
+  string relative_path = 3;
+  string permission = 4;
+  string operation_id = 5;
+  string request_schema_id = 6;
+  string response_schema_id = 7;
+}
+
+message Registration {
+  repeated RouteDescriptor routes = 1;
+  repeated string permissions = 2;
+}
+
+message StartRequest {}
+message StartResponse {}
+message HealthRequest {}
+
+message HealthResponse {
+  enum Status {
+    STATUS_UNSPECIFIED = 0;
+    READY = 1;
+    DEGRADED = 2;
+    NOT_READY = 3;
+  }
+  Status status = 1;
+  string safe_summary = 2;
+}
+
+message InvokeRequest {
+  string operation_id = 1;
+  string request_id = 2;
+  bytes scoped_actor_assertion = 3;
+  bytes validated_payload_json = 4;
+  string idempotency_key = 5;
+}
+
+message InvokeResponse {
+  bytes payload_json = 1;
+}
+
+message StopRequest {}
+message StopResponse {}
+```
+
+This is a proposed starting slice, not a final protocol. Prefer typed protobuf messages for stable operations; if JSON payloads are necessary for extensibility, use registered versioned schemas, strict validation, size limits and known operation IDs. Do not accept arbitrary method names, SQL, shell commands or serialized Go objects. Use gRPC status codes consistently and return sanitized errors. The transport must authenticate both peers; a challenge echo is not proof of identity. Define the actual challenge proof or remove that field if authenticated transport already provides the necessary binding. Never invent cryptographic protocols.
+
+If the Module needs to call Core, define a separate narrow Core-facing service (e.g. authorized resource lookup or event publication) over an authenticated channel. Do not expose the entire Admin API or a generic database/query endpoint. Verify the Module's identity and grant on every call. Keep Core-to-Module and Module-to-Core trust directions explicit; do not create an unauthenticated callback port.
+
+Use generated stubs, reserve removed protobuf field numbers and names, never reuse them, and add compatibility tests for old/new peers. For a breaking protocol change, introduce a new major package and explicit negotiation. Reject unsupported peers before initialization. Document limits for message size, concurrent requests, deadlines, cancellation, streaming and backpressure. Do not retry mutations unless their idempotency contract allows it.
+
+### 7. Implement the process entry point and supervisor
+
+The external executable should do only composition and transport startup in main. It loads the minimum trusted bootstrap configuration, initializes its own services, binds the approved private transport and serves the protocol. Business logic lives in Module services, not in the RPC adapter.
+
+Core supervisor responsibilities:
+
+1. Resolve the immutable installed artifact from the registry; verify its checksum and approved publisher policy.
+2. Allocate a private runtime directory and endpoint with restrictive permissions. Prefer Unix domain sockets on Linux.
+3. Start an explicit executable path with exec.CommandContext or a deliberate long-lived process supervisor; never interpolate untrusted strings into a shell command. Use a lifecycle context, not an individual HTTP request context.
+4. Pass only an allow-listed environment and required file descriptors or protected bootstrap references. Never inherit Core database passwords, signing keys or unrelated secrets. Avoid secrets in argv, logs and process listings.
+5. Authenticate the expected peer (for example protected socket plus OS peer credentials and an ephemeral bootstrap credential, or mutually authenticated TLS when appropriate). Bind it to the registry identity and selected process instance. Do not rely on a self-reported Module ID.
+6. Negotiate protocol, initialize, validate contributions, start, check readiness and publish only after success.
+7. Monitor process exit and health independently; capture bounded stdout/stderr with trusted source metadata.
+8. Withdraw active routes and pause jobs when unavailable; apply bounded exponential backoff with jitter and a restart budget. Distinguish configuration incompatibility from transient crashes. Never restart forever.
+9. On disable/update/shutdown, stop new calls, drain in-flight work, request graceful stop, enforce a deadline, terminate the owned process group if needed, reap it and clean its private runtime files.
+10. Reconcile stale runtime records after Core restart; do not kill unrelated processes using a stale PID. Use process identity checks or OS supervisor ownership.
+
+Default trusted external execution does not imply a sandbox. If third-party executable code is not fully trusted, require a separately designed and tested OS isolation policy before permitting installation. No shared unrestricted database credentials, host mounts or privileged sockets.
+
+### 8. Implement routes, permissions and actor propagation
+
+A Module registers relative route descriptors; Core owns the public route and middleware. Example conceptual contribution:
+
+```json
+{
+  "id": "status",
+  "method": "GET",
+  "relative_path": "/status",
+  "permission": "module.org.example.contract-fixture.status.view",
+  "operation_id": "status.read",
+  "request_schema_id": "status.request.v1",
+  "response_schema_id": "status.response.v1"
+}
+```
+
+Core resolves this under /m/org.example.contract-fixture/status (or the explicitly registered API namespace). It rejects reserved paths, collisions, unknown permission IDs, unknown schemas and undeclared operation IDs. The Module cannot register /admin, /login or another Module's namespace. Module Admin routes use /admin/m/<module-id>/ and always require appropriate Admin authorization.
+
+For each request:
+
+- Core checks active state, current authenticated identity, permission, tenant/object scope where applicable, CSRF for browser mutations and rate limits.
+- Core maps the request to a known typed operation. Validate inputs and enforce request limits before dispatch.
+- Propagate a narrow authenticated actor context bound to the Module audience, operation, authorized scope, request ID and short validity. Never forward the browser's session cookie or unrestricted Core credentials.
+- The Module validates the context and checks the actual resource ownership/scope before reading or mutating data. If scope cannot be proven, deny. Core's route-level check does not replace object-level authorization.
+- Module returns a bounded typed result or sanitized error. Core validates output and renders trusted HTML or documented API responses.
+- Audit high-risk mutations with actor, Module identity, operation, target, outcome and correlation ID. Never log assertions or credentials.
+
+The actor assertion format must be deliberately designed using established authenticated mechanisms; a plain user ID is insufficient. Module-to-Core calls must authenticate the Module and independently authorize the requested operation. A trusted Module is still subject to the public contract.
+
+### 9. Implement Module UI without breaking the Theme system
+
+The Module describes what it contributes; the platform controls rendering and the active Theme. Start with declarative navigation, pages, tables, forms, actions and named regions. A page descriptor may reference registered operation IDs, response schema, permission, translation key and approved component type. Do not allow arbitrary HTML, script URLs, inline JS or unrestricted CSS in declarative descriptors.
+
+```mermaid
+flowchart LR
+    M[Module operation] --> VM[Validated view model]
+    VM --> R[Core shared component renderer]
+    T[Active Theme tokens] --> R
+    R --> UI[Application page]
+    IAM[Core authorization] --> VM
+```
+
+Example conceptual page flow: a navigation item references a registered route; that route invokes a read operation; the response provides typed table rows; Core renders the standard table, permission-filtered actions and Theme tokens. Forms submit through registered operations with CSRF and server-side validation. Never make a client-side action the only permission check.
+
+If a Module needs rich custom frontend behavior, document why declarative rendering is insufficient. Choose trusted server-rendered templates for approved code or a deliberately isolated origin/frame with narrow messages for less-trusted rich UI. A Module must not inject code into Admin or globally alter the active Theme. UI extensions remain Module contributions, not a separate package type.
+
+### 10. Configuration, secrets and outbound access
+
+Each Module owns a versioned settings schema. Separate non-secret settings from secret references. Validate defaults, required fields, type/range constraints and restart requirements. Apply changes through the shared management service and audit them without logging secret values.
+
+Pass only settings required by the Module. If a secret is required, use a scoped secret reference resolved through an authorized service or protected runtime injection. Never expose a list of all platform secrets. Support test-connection only when a real connection exists; use bounded timeouts, safe error messages and SSRF controls. Document allowed destinations and network policy. A manifest's network declaration is not enforcement.
+
+Configuration updates must define whether they are live-reloadable or require restart. Validate new config before switching; retain previous valid config where policy permits. Do not silently start with insecure defaults after validation fails.
+
+### 11. Module storage and migrations
+
+Choose the smallest storage model that satisfies the real Module requirement:
+
+| Model | When to use | Boundary |
+|---|---|---|
+| No persistent data | Stateless operation | No database credential |
+| Core-mediated public data service | Module needs a defined shared capability | Narrow authorized operations |
+| Owned PostgreSQL schema | Structured persistent Module data | Restricted Module-specific runtime role |
+| Owned files | Module-specific files or artifacts | Scoped directory and access policy |
+
+For external Modules with SQL storage, provision a dedicated runtime role and schema or equivalent enforceable access. Use a separate controlled migration identity where needed. Revoke unnecessary PUBLIC privileges, constrain search_path, schema-qualify sensitive objects and avoid owner/superuser privileges for runtime code. Review privileges and cross-schema references. Do not execute arbitrary third-party SQL with the Core owner role. If restricted migrations cannot be safely supported, require reviewed trusted migrations or a controlled migration service.
+
+Migration identity is Module ID + migration version + checksum. Record applied history and serialize migration operations. Test clean installation, upgrades from each supported prior release, failure midway, checksum mismatch and incompatible rollback. Keep migrations immutable after release. Preserve data on disable and package uninstall; purge is separately authorized and confirmed.
+
+### 12. Module-to-Module integration, hooks and events
+
+Declare required and optional dependencies in the manifest. Consume only versioned public service contracts. A service descriptor should identify owner, service ID, major version, supported operations and authorization policy. Do not call another Module's private RPC endpoint directly to bypass Core authorization. For external calls, use the mediated gateway when required; authenticate caller and callee and bound call depth/time to prevent recursive dependency loops.
+
+Use synchronous hooks only for explicitly owned extension points requiring validation, transformation or veto. Define priority, tie-break, typed inputs/outputs, timeout, failure policy and allowed mutation. Do not allow arbitrary hooks to modify identity or permission decisions. In-process hooks require cooperative cancellation; external calls can be terminated at the transport/process boundary.
+
+Publish completed events after commit. Include event ID, type, schema version, owner, timestamp, correlation ID and minimized payload. Subscribers must be authorized and idempotent where delivery may repeat. If reliable delivery is required, use an outbox and persisted delivery state; otherwise document best-effort semantics. Do not leak protected data through events. Stop subscriptions and jobs when the Module is disabled.
+
+### 13. Background jobs and health
+
+A Module registers jobs through the SDK only if needed. Core owns scheduling policy or explicitly delegates it. Define job ID, owner, execution identity, timeout, concurrency limit, cancellation, retry and idempotency. Avoid hidden goroutines and independent unmanaged schedulers. Do not run disabled Module jobs. Persist job state only when required; document delivery guarantees.
+
+Expose readiness separately from liveness. Health must report actual dependency state, not a hardcoded success response. Keep checks cheap, bounded and sanitized. Use structured logs with Module ID, version, instance ID, operation and correlation ID; report metrics for latency, error rate, restarts and job outcomes where implemented. Do not make optional Module failures automatically mark Core unready.
+
+### 14. Build and package an external Module
+
+Use reproducible builds and pin the Go toolchain and dependencies. Example developer commands (ordinary Go commands; adapt target and paths to the actual project):
+
+```sh
+go mod tidy
+go mod verify
+go fmt ./...
+go vet ./...
+go test ./...
+go test -race ./...
+mkdir -p dist/linux-amd64/bin
+GOOS=linux GOARCH=amd64 go build -trimpath \
+  -o dist/linux-amd64/bin/module ./cmd/module
+```
+
+Run race tests on a supported host/toolchain; do not assume cross-compiled binaries can be executed there. Choose CGO settings deliberately according to dependencies. Test the actual target executable in a matching staging environment. Include build version and source revision via a documented build process. Do not silently substitute another dependency if a build fails.
+
+Proposed package structure (one archive per target when appropriate):
+
+```text
+org.example.contract-fixture-1.0.0-linux-amd64/
+  manifest.json
+  bin/module
+  schemas/config.schema.json
+  migrations/
+  assets/
+  checksums.json
+  LICENSE
+  README.md
+  CHANGELOG.md
+  sbom.json
+  signature/                 # only when signing policy implemented
+```
+
+Do not include empty directories merely for appearance. Define a single archive format and canonical checksum/signature policy. The signed metadata must bind the manifest, identity, version, target and every executable or other security-relevant artifact. Avoid circular self-hashing: exclude the checksum document/signature from their own content list and authenticate the canonical checksum document separately. Verify all declared entries and reject unexpected executable content. Use established signing tooling and trusted keys; a checksum shipped inside an untrusted archive alone is not publisher verification.
+
+Package extraction must reject absolute paths, traversal, duplicate entries, unsafe links, device files, oversized content and unexpected permissions. Stage in a restricted directory, verify before activation and keep immutable versioned artifacts. Do not run arbitrary install scripts or package code during inspection. Do not require a compiler on production.
+
+### 15. Install, configure, enable and operate
+
+Use Admin or the shared CLI management services. Proposed commands, to be implemented only if corresponding features exist:
+
+```sh
+app module inspect ./module-package.tar.gz
+app module install ./module-package.tar.gz
+app module list
+app module inspect org.example.contract-fixture
+app module enable org.example.contract-fixture
+app module disable org.example.contract-fixture
+app module uninstall org.example.contract-fixture
+```
+
+The exact command syntax is a proposal, not an existing executable. Inspection returns metadata, trust, compatibility, dependencies and migration impact without executing code. Install stages a disabled package. Configure validates required settings and capability approvals. Enable runs the lifecycle transaction/compensating workflow. On failure, keep Core/Admin usable and expose a specific error and safe remediation.
+
+The operator must be able to inspect desired state, actual runtime state, installed/active version, health, granted capabilities, dependencies, registered routes and permissions, migration status, logs and restart requirements. Do not expose secret values. For built-in Modules, accurately report that new code requires a new application build.
+
+### 16. Upgrade, compatibility and uninstall
+
+Maintain separate version numbers for Module package, Core compatibility, SDK, RPC protocol, manifest, config, migrations and public service/event schemas. Test against the minimum and maximum supported Core versions (or representative versions within a documented support matrix). A Module release must not depend on unreleased private Core changes.
+
+An upgrade plan includes dependency constraints, target architecture, artifact trust, config migration, schema migration, downtime, backup and rollback limits. Stage the new version before stopping the old one. Drain requests and jobs; migrate under the owner lock; start and verify new runtime; publish only when ready. Persist each step. If migration succeeded but startup failed, check old-code/schema compatibility before restoring old executable. If unsafe, keep Module inactive and require controlled recovery. Never automatically restore an entire shared database just to roll back one Module.
+
+Disable withdraws routes, navigation, active hooks/events/jobs and stops external processes while retaining data and config. Uninstall removes applicable package artifacts after checking required dependents. Data deletion is separate and must show owned resources, backup status, dependent impact and retention constraints, require explicit confirmation and audit the result. Built-in code cannot be physically unloaded or deleted from the running binary.
+
+### 17. Test and certify the Module contract
+
+Maintain a test matrix with actual results and skipped tests. Minimum relevant checks:
+
+| Area | Acceptance tests |
+|---|---|
+| SDK/protocol | Supported versions, incompatible peer rejection, unknown fields, malformed payloads, bounded errors |
+| Manifest | Duplicate/reserved IDs, unsupported target, invalid schema, undeclared capability, missing dependencies |
+| Lifecycle | Install disabled, enable, duplicate enable, failed start, crash/restart budget, disable, uninstall, interrupted operations |
+| Routing/UI | Collision, reserved path, disabled route, unauthorized navigation/data, invalid response, safe rendering |
+| Authorization | Deny by default, object scope, expired/wrong-audience actor assertion, revoked user, Module peer impersonation |
+| Data | Clean install, ordered migrations, failed migration, checksum conflict, scoped DB access, data retained on disable |
+| Operations | Deadline, cancellation, graceful stop, bounded logs, unhealthy optional Module, recovery without Module |
+| Packaging | Modified executable, wrong OS/arch, traversal, unsafe links, signature/trust policy, offline install |
+| Upgrade | Supported prior release, incompatible Core, interrupted update, schema/code rollback limitations |
+| Theme | Shared component rendering, active Theme change, embedded Admin fallback |
+
+Use unit tests for Module services, contract tests against the published SDK/protocol, real PostgreSQL integration tests when needed, and an isolated staging Core for lifecycle tests. Include a technical fixture executable that can deliberately return incompatible versions, malformed descriptors, time out or exit; keep it in tests, not the production Module catalog. Do not mark the platform's external Module system complete until an independently built fixture package can install, enable, serve an authorized operation, update, disable and uninstall without rebuilding Core, while Core/Admin remains available on failure.
+
+### 18. Module developer deliverables and definition of done
+
+Every independently released Module should deliver the actual requirement/design note, versioned manifest, source and pinned dependencies, public contract documentation, permission and capability inventory, configuration schema, owned migrations, release artifacts, checksums/trust metadata, compatibility matrix, test evidence, operator installation/update/recovery guide, changelog and license as applicable.
+
+The platform itself must provide the canonical SDK/protocol schemas, registration validation, a developer guide, package validation and a minimal test harness before advertising third-party Module support. Scaffolding is optional but must use the same public SDK and validators as installation. No fake production Module is needed.
+
+A Module is done only when the specified behavior works, no private Core dependency is introduced, data ownership and authorization are verified, lifecycle operations are recoverable, the release artifact is reproducible to the documented extent, and limitations are disclosed. Independent installability is a tested property, not a label.
+
 
 ## Module Manifest
 
@@ -2794,6 +3528,10 @@ Consult the relevant primary documentation for the actually selected versions ra
 - Go runtime HTML templates: https://pkg.go.dev/html/template
 - Go embedded assets: https://pkg.go.dev/embed
 - HashiCorp go-plugin: https://github.com/hashicorp/go-plugin
+- gRPC Go: https://grpc.io/docs/languages/go/
+- Protocol Buffers language guide: https://protobuf.dev/programming-guides/proto3/
+- PostgreSQL privileges: https://www.postgresql.org/docs/current/ddl-priv.html
+- Mermaid syntax: https://mermaid.js.org/
 - Terraform plugin architecture: https://developer.hashicorp.com/terraform/plugin/how-terraform-works
 - Caddy extension architecture: https://caddyserver.com/docs/extending-caddy
 - Drupal development: https://www.drupal.org/docs/develop
