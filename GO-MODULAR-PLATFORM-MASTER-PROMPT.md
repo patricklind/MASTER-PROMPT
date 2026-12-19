@@ -1,6 +1,8 @@
-# Universal Go Platform Architecture — Master Blueprint v3.1
+# Universal Go Platform Architecture — Master Blueprint v4.0
 
-Modular web application foundation: Core, Admin, Modules and Themes.
+Complete software architecture and engineering recipe for a modular Go platform: Core, Backend, Frontend, API, Admin, Modules, Integrations, Themes, Data, Security and Operations.
+
+Status: reference blueprint, not an implemented product. The logical architecture, technical layers, deployment units and installable package types are distinct concepts.
 
 You are acting as a principal software architect and senior Go engineer.
 
@@ -16,7 +18,7 @@ The purpose of this architecture is to create a reusable web-based foundation th
 
 The architecture must remain deliberately simple.
 
-There are exactly four primary architectural parts:
+There are exactly four primary ownership areas (not four mandatory deployment services):
 
 1. Core
 2. Admin
@@ -39,7 +41,7 @@ Do not create separate package systems for:
 - Components
 - Apps
 
-All functional extensions belong to Modules.
+All functional extensions belong to Modules. Integrations are first-class architectural capabilities implemented as Modules or private adapters within their owning Module; they are not a third installable package type.
 
 All visual presentation packages belong to Themes.
 
@@ -103,6 +105,172 @@ The administrator should see "Modules", regardless of whether a module is built-
 
 Internally, the platform may record its runtime mode.
 
+
+## Architecture Constitution — System Model and Design Rules
+
+This blueprint combines the documentation discipline of arc42 and C4, the extension boundaries of Backstage and Terraform, contract-oriented HTTP API design, secure development practices and measurable operational quality. It is an original synthesis for a Go web platform, not a clone of any reference product. Apply the rules proportionately to the actual product and deployment.
+
+### 1. Distinguish ownership, layers, interfaces and runtime
+
+Use four ownership areas: Core, Admin, Modules, Themes. Describe the entire software system through the following complementary architecture concerns:
+
+| Concern | Owns or provides | Must not do |
+|---|---|---|
+| Core | Bootstrap, shared identity, authorization, registries, runtime, platform policies | Product-specific domain rules |
+| Backend | Application use cases, domain behavior, transactions, data access, jobs | Duplicate rules in transport or UI |
+| Frontend | Application shell, accessible UI, state, navigation, presentation | Direct DB access, sole authorization |
+| API | Stable HTTP contracts, request/response validation, adapters | Expose private persistence objects by default |
+| Admin | Trusted management interface and operations | Become an optional Module or duplicate management logic |
+| Modules | Vertical functional slices with public contracts and owned data | Import private implementation of other Modules |
+| Integrations | Translation and reliable communication with external systems | Leak vendor models into Core or bypass ownership |
+| Themes | Tokens, permitted templates and assets | Business logic, authentication or permission decisions |
+| Data | Ownership, persistence, consistency, migration and retention | Unrestricted shared schema access |
+| Security | Trust, identity, authorization, privacy, supply chain | Assume network locality equals trust |
+| Operations | Configuration, deployment, observability, recovery | Hide failures or depend on invented capabilities |
+
+Backend and Frontend are technical layers, API is an interface boundary, and Integrations are functional capabilities. Data, Security and Operations are cross-cutting concerns. They do not create new package categories or require separate deployable services. A Module can contribute backend use cases, frontend descriptors, HTTP operations and integration adapters within one package.
+
+Default deployment: one Go application process with server-rendered frontend, PostgreSQL, local assets, and optional independently supervised external Module processes. Introduce a separate service only after an ADR establishes an actual independent scaling, availability, trust or deployment need. A C4 container means a separately running application or data store, not necessarily a Docker container.
+
+### 2. Architectural invariants
+
+- Dependencies point toward stable contracts and owned domain/application behavior, not from domain behavior to HTTP, UI, SQL or vendor SDKs.
+- Composition roots construct dependencies explicitly. Do not introduce global mutable service locators or runtime dependency injection frameworks without a demonstrated need.
+- One use case has one authoritative implementation and authorization policy. HTTP, CLI, Admin, jobs and Module RPC are adapters into it.
+- A Module is a vertical feature boundary, not a collection of unrelated controller files. Own behavior, public contracts, storage, tests and operational lifecycle together.
+- Core can boot, authenticate an administrator and recover without optional Modules or external services.
+- External executable Modules use versioned contracts and explicit trust. Built-in Modules are trusted code. Neither declarative permissions nor a separate process automatically sandbox arbitrary code.
+- Changes to public contracts, persisted state and trust boundaries require compatibility analysis and evidence.
+- No feature is complete merely because its directory, UI control, API schema or interface exists.
+
+### 3. Backend architecture — vertical slices and dependency direction
+
+Organize behavior by owner and use case. Within an owner, use small Go packages. A simple CRUD use case may need only a service and store; introduce richer domain modeling when invariants, lifecycle or complex rules justify it.
+
+| Responsibility | Design rule |
+|---|---|
+| Transport adapters | Parse bounded input, authenticate, map errors, call application service, serialize result |
+| Application service | Authorize use case and object scope, coordinate transaction and dependencies, return typed result |
+| Domain behavior | Enforce actual business invariants; no HTTP, UI, vendor SDK or SQL dependency |
+| Ports | Small interfaces owned by the consuming use case when substitution or boundary is needed |
+| Infrastructure adapters | PostgreSQL, filesystem, HTTP clients, clock, external SDKs; translate errors and models |
+| Composition | Wire concrete implementations in bootstrap or Module entry point |
+
+Prefer explicit constructor injection, typed values, context cancellation and ordinary Go errors. Do not introduce a repository interface per table, an interface per struct, a generic CRUD framework, or a command/event bus for every call. Use a transaction boundary at the use case, not an HTTP handler or a hidden per-repository transaction. A request may call more than one owned repository under the same transaction. Cross-owner writes require an explicit service contract and consistency decision; never assume separate processes share one ACID transaction.
+
+Keep domain objects, persistence rows, HTTP DTOs and UI view models separate when their invariants or public shape differ. Do not duplicate identical structs purely to satisfy a diagram. Return stable domain/application errors and translate them at transport boundaries; never leak SQL errors or stack traces to clients.
+
+### 4. Architecture views
+
+The following C4-inspired Mermaid views describe different levels of the same target design. Do not mix deployment units with logical packages. For each actual product, replace abstract actors and external systems with confirmed ones; remove unused paths.
+
+#### V01 — System context (C4 level 1)
+
+```mermaid
+flowchart LR
+    USER[Application user] -->|HTTPS| SYS[Modular Go platform]
+    ADMIN[Authorized administrator] -->|HTTPS or CLI| SYS
+    CLIENT[Authorized API consumer] -->|Versioned HTTPS API| SYS
+    SYS <-->|Approved integration contracts| EXT[External systems]
+    SYS -. Optional federation .-> IDP[External identity service]
+```
+
+#### V02 — Runtime containers (C4 level 2)
+
+```mermaid
+flowchart LR
+    B[Browser] -->|HTTPS| APP[Go application: HTTP, UI, API, Core, Admin and built-ins]
+    CLI[CLI] -->|Authorized management interface| APP
+    APP -->|Scoped SQL| DB[(PostgreSQL)]
+    APP -->|Approved local files| FS[(Package and asset storage)]
+    APP <-->|Authenticated versioned RPC| PLUG[Optional external Module process]
+    PLUG -->|Scoped storage if required| DB
+    APP <-->|Integration adapter| EXT[External system]
+    PLUG <-->|Approved network access| EXT
+```
+
+#### V03 — Logical components (C4 level 3)
+
+```mermaid
+flowchart TB
+    H[HTTP middleware and routing] --> UI[Frontend and Admin adapters]
+    H --> API[Public API adapters]
+    CLI[CLI adapter] --> APP[Application services]
+    UI --> APP
+    API --> APP
+    APP --> IAM[Core authorization and identity]
+    APP --> MOD[Module-owned use cases]
+    MOD --> DOMAIN[Owned domain rules]
+    MOD --> PORT[Owned ports and public contracts]
+    PORT --> STORE[Persistence adapter]
+    PORT --> INTEG[Integration adapter]
+    PORT --> RPC[External Module RPC adapter]
+    STORE --> DB[(Owned data)]
+    INTEG --> REMOTE[External systems]
+    UI --> RENDER[Shared renderer]
+    THEME[Validated Theme] --> RENDER
+```
+
+#### V04 — Source dependency rule
+
+```mermaid
+flowchart TD
+    BOOT[Composition root] --> HTTP[HTTP and CLI adapters]
+    BOOT --> SQL[SQL adapter]
+    BOOT --> EXT[Integration adapter]
+    BOOT --> USE[Application use cases]
+    HTTP --> USE
+    SQL --> PORT[Consumer-owned interfaces]
+    EXT --> PORT
+    USE --> PORT
+    USE --> DOMAIN[Domain rules and types]
+    PORT --> DOMAIN
+```
+
+The arrows in V04 are source dependencies, not runtime call direction. Infrastructure implements interfaces defined at the appropriate consuming boundary. A simple owner need not create all these packages.
+
+#### V05 — Shared use case, different entry points
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant H as UI or API adapter
+    participant A as Application service
+    participant P as Authorization policy
+    participant D as Owner store
+    U->>H: Submit operation
+    H->>H: Authenticate and validate transport
+    H->>A: Typed request and actor
+    A->>P: Check operation and resource scope
+    alt Authorized
+        A->>D: Execute owner transaction
+        D-->>A: Committed result
+        A-->>H: Typed result
+        H-->>U: HTML or API representation
+    else Denied
+        A-->>H: Stable denial error
+        H-->>U: Safe error response
+    end
+```
+
+### 5. Requirements and quality attributes before implementation
+
+Document stakeholders, system context, actual use cases, non-goals, constraints, data classification, deployment and operational ownership. Identify the highest-risk unknowns. Separate functional requirements from quality attributes. Do not invent traffic targets, compliance claims or availability guarantees.
+
+Use a traceable requirement record: ID, stakeholder, requirement, rationale, priority, owner, acceptance test, dependencies and status. Mark assumptions separately. A quality scenario must specify stimulus, environment, affected component, expected response and measurable response criterion.
+
+| Quality attribute | Example acceptance scenario (target to be agreed) |
+|---|---|
+| Availability | An optional Module exits; login and Admin remain usable; affected operations return controlled errors |
+| Performance | A representative workload at agreed concurrency meets measured latency and resource budgets |
+| Recoverability | Restore a backup into an isolated environment within agreed RTO/RPO; verify data and identity |
+| Modifiability | Add a compatible Module without changing private Core implementation |
+| Security | Unauthorized actor cannot read or mutate another owner's resources through UI, API, job or RPC |
+| Compatibility | Supported older API clients and Module packages continue to work after a compatible release |
+| Usability | A user completes critical tasks with keyboard and assistive technology; errors are understandable |
+| Operability | An operator can identify the failing owner, request and recovery action without exposing secrets |
+
+Use agreed numerical targets where appropriate. Record baseline measurements and test environment. A design aspiration is not a measured result.
 
 ## Architecture Diagrams — Normative Boundaries and Illustrative Flows
 
@@ -1808,39 +1976,143 @@ For external Modules, avoid proxying unrestricted arbitrary HTTP handlers direct
 
 Prefer controlled RPC-backed operations or dedicated Module route namespaces.
 
-## API
+## API — Contract Design and Implementation
 
-Do not require a separate API technology for every use case.
+Use one consistent public HTTP API style when an API is required. HTTP APIs, internal Go SDK, external Module RPC and integration adapters are distinct boundaries. Do not add GraphQL, public gRPC or an API gateway simply to duplicate a working REST interface. Server-rendered frontend may call application services directly in-process; it must not make loopback HTTP calls just to reuse logic.
 
-If a public HTTP API is needed, define consistent rules for:
+### API ownership and specification
 
-- versioning
-- authentication
-- authorization
-- pagination
-- filtering
-- sorting
-- errors
-- validation
-- content types
-- rate limits where required
-- deprecation
+- Core owns shared HTTP conventions, authentication middleware, error mapping, registration and API version policy.
+- Each Module owns its resource semantics, operations, DTOs, permissions and documented schemas. Core validates namespace and compatibility before activation.
+- Publish an OpenAPI description for supported HTTP endpoints. Select and pin an OpenAPI version supported by the actual tooling. Use one authoritative contract source and verify generated or derived documentation against the implementation.
+- Compose enabled Module specifications into a validated API catalog when useful. Clearly distinguish installed metadata from currently available endpoints. Never advertise unimplemented operations.
+- Assign stable operation IDs, tags, request/response schemas, security requirements and examples using synthetic data. Generated clients are optional; do not generate business logic.
 
-Modules should register API routes through the same controlled routing infrastructure.
+### HTTP conventions
 
-Do not expose database objects automatically merely because they exist.
+| Concern | Default |
+|---|---|
+| Base paths | /api/v1/core/* and /api/v1/modules/<module-id>/* |
+| Representation | application/json for ordinary API data |
+| Error representation | application/problem+json following RFC 9457 |
+| Read | GET/HEAD without requested state-changing side effects |
+| Create | POST; 201 and Location when a resource is created |
+| Replace/update | PUT for replacement; PATCH only with defined patch semantics |
+| Delete | DELETE with documented authorization and idempotent semantics |
+| Asynchronous work | 202 and authorized operation-status resource when required |
+| Pagination | Bounded page size, stable order, cursor for changing/large datasets; offset when sufficient |
+| Filtering/sorting | Explicit allow-listed fields and operators |
+| Concurrency | Version field or ETag/If-Match for conflicting updates where needed |
+| Authentication | Core session for same-origin UI; scoped tokens for API clients; OIDC/OAuth when justified |
+| Compatibility | Additive changes within a major version where safe; explicit breaking-change policy |
 
-Document public APIs.
+Use meaningful HTTP status codes. Distinguish 400 malformed input, 401 missing/invalid authentication, 403 forbidden, 404 missing or deliberately concealed resource, 409 conflict, 412 failed precondition, 422 semantically invalid input where selected, 429 throttling and 503 temporary unavailability. Document the chosen validation conventions. Do not always return 200 with an error flag.
 
-Generate machine-readable API documentation where practical.
+Use RFC 9457 problem details with stable problem type, title, status and safe detail. Add machine-readable validation errors and correlation ID only as documented extensions. Do not expose raw exceptions, credentials, internal hostnames or SQL. Enforce body size, media type, schema, field allow-list, timeouts and output validation at appropriate boundaries. Prevent mass assignment and object-level authorization failures.
 
-Do not confuse:
+### Mutations, retries and compatibility
 
-public HTTP API
-internal Go SDK
-external Module RPC protocol
+Design idempotent semantics deliberately. For operations that need idempotency keys, scope keys to actor/client and operation, bind them to request content, persist outcomes atomically with the operation where possible, reject conflicting reuse, and document retention and in-progress behavior. A network timeout does not prove a mutation failed. Do not retry unsafe operations automatically.
 
-They have different audiences and compatibility requirements.
+For list APIs, define stable sort tie-breaks and cursor semantics; never promise a consistent snapshot unless implemented. Set resource budgets for large exports and bulk actions. Stream or run bounded asynchronous jobs when necessary. Use server-side scope filters before pagination and counts.
+
+Use a documented version and deprecation policy, compatibility matrix and contract diff in CI. Do not remove fields, change types, narrow accepted inputs, alter authorization or reinterpret existing semantics silently. Additive enum values can still break strict clients; test supported consumers. Document retirement dates only when agreed. Maintain OpenAPI lint, schema tests, positive and negative authorization tests, and contract tests against actual handlers.
+
+### API implementation workflow
+
+1. Define the real use case and resource ownership.
+2. Define input/output and authorization in the application service.
+3. Specify HTTP contract and error semantics.
+4. Implement thin adapter and validation; reuse service from UI/CLI as needed.
+5. Register route, permission and schema atomically with Module activation.
+6. Test malformed inputs, object scope, pagination, concurrency, retries and errors.
+7. Publish the verified contract and changelog.
+
+## Integrations — External Systems and Connector Engineering
+
+An Integration is a functional responsibility, not a new package type. An independently installed connector is a Module; a private adapter used by one Module stays inside that Module. Core may provide narrowly scoped shared infrastructure such as HTTP transport configuration, secret references and job scheduling, but must not accumulate vendor-specific behavior.
+
+### Integration design record
+
+For each real external system, document the owner, supported protocol/API versions, data direction, source of truth per field, identity mapping, authentication, required scopes, network destinations, rate limits, payload limits, data classification, retention, sync frequency, consistency requirements, failure behavior, test environment and compatibility policy. No real external system should be invented for this blueprint.
+
+Choose the smallest justified mechanism:
+
+| Pattern | Appropriate use |
+|---|---|
+| Synchronous request | Immediate external result required; bounded latency |
+| Scheduled polling | External source lacks reliable push or reconciliation is needed |
+| Webhook | External system can notify of changes |
+| Background job | Slow or retryable operation outside request latency budget |
+| Import/export | Explicit user-initiated exchange or offline transfer |
+| Event/outbox | Durable cross-boundary delivery needed after local commit |
+
+### Adapter boundary and ownership
+
+```mermaid
+flowchart LR
+    U[Module use case] --> P[Owned integration port]
+    P --> A[Vendor adapter and mapping]
+    A --> H[Bounded authenticated client]
+    H <-->|External protocol| E[External system]
+    A --> MAP[(Owned mapping and sync state)]
+    S[Scoped secret reference] --> H
+```
+
+Use an anti-corruption layer to translate vendor models, IDs, timestamps, pagination and errors into owned types. Never let a vendor SDK become the platform's public domain model. Persist remote IDs separately from local IDs, with a unique scoped mapping where appropriate. Define conflict resolution, deletion/tombstone semantics, ownership and handling of partial or stale data. Do not silently overwrite locally owned fields.
+
+### Outbound communication
+
+Use context deadlines, connection and request timeouts, bounded response bodies, TLS verification, explicit proxy policy and scoped credentials. Apply SSRF protection to configurable URLs, redirects and resolved addresses; allow private endpoints only by deliberate deployment policy. Never disable certificate validation to make an integration work. Support a configured CA where appropriate.
+
+Classify errors into permanent, transient, rate limited, authorization failure and ambiguous outcome. Retry only when safe, with capped exponential backoff and jitter; respect Retry-After within the total time budget. Do not retry invalid credentials or invalid data indefinitely. Bound concurrency and queues per integration; use circuit breaking or bulkheads when repeated remote failures justify them. Prevent retry amplification across nested layers.
+
+Do not store raw vendor payloads by default; keep only what the product requires, redact logs and apply retention. Credential changes, test connection, sync initiation and destructive remote operations require appropriate permissions and audit. Display real last-success, last-attempt, lag, error category and disabled state.
+
+### Inbound webhooks
+
+```mermaid
+sequenceDiagram
+    participant E as External system
+    participant H as Registered webhook endpoint
+    participant V as Signature and replay verifier
+    participant I as Durable inbox or owner transaction
+    participant W as Bounded worker
+    E->>H: Event with provider signature
+    H->>V: Validate raw body, timestamp and source
+    alt Invalid or unauthorized
+        H-->>E: Reject safely
+    else Verified
+        H->>I: Deduplicate and durably accept if required
+        I-->>H: Accepted or duplicate
+        H-->>E: Documented acknowledgement
+        I->>W: Process authorized event
+        W->>W: Validate mapping and apply idempotently
+    end
+```
+
+Register a narrow endpoint under the owning Module's approved namespace. Authenticate according to the provider protocol (for example HMAC over exact raw bytes with timestamp), compare signatures safely, limit size and reject replay where supported. Do not trust caller-supplied tenant or user identifiers. Acknowledge only according to the documented durability guarantee. If processing is asynchronous, persist before acknowledgement when loss is unacceptable. Deduplicate using scoped event IDs; handle out-of-order events and reconciliation. Use secret rotation with documented overlap if needed.
+
+### Synchronization and failure recovery
+
+```mermaid
+flowchart TD
+    T[Authorized trigger or schedule] --> LOCK[Acquire scoped sync lease]
+    LOCK --> FETCH[Fetch bounded remote page]
+    FETCH --> MAP[Validate and translate records]
+    MAP --> TX[Apply idempotent owner transaction]
+    TX --> CUR[Persist checkpoint with committed changes]
+    CUR --> MORE{More pages?}
+    MORE -->|Yes| FETCH
+    MORE -->|No| DONE[Record successful completion]
+    FETCH -->|Failure| FAIL[Record failure and retry if safe]
+    TX -->|Failure| FAIL
+    FAIL --> RESUME[Resume from committed checkpoint]
+```
+
+Persist cursors/checkpoints only after associated changes commit. For remote writes and local state, document ambiguous outcomes and reconciliation. Use transactional outbox/inbox only when durability is required; at-least-once delivery means consumers must tolerate duplicates. Never claim exactly-once behavior across arbitrary systems. Provide a dry-run for destructive or large changes when feasible, explicit cancellation, bounded retry, operator replay and reconciliation. Dead-letter records must have controlled access, retention and replay policy.
+
+Test with a local fake or approved sandbox, never an unapproved production endpoint. Cover invalid signatures, duplicates, out-of-order events, partial pages, rate limits, credential expiry, timeouts, ambiguous remote mutations, changed schemas and restart/resume. Include integration-specific runbooks and compatibility evidence. An unavailable integration must not block unrelated Core/Admin operations.
 
 ## Navigation
 
@@ -2778,64 +3050,51 @@ Machine-readable JSON output may be added where automation requires it.
 
 Document safe supported recovery commands and explicit production configuration. For example, app serve --recovery starts with no optional Module routes or processes, forces the embedded Admin appearance, displays recovery status, and still requires administrative authentication. Expose account creation and password-reset commands only with privileged local authorization; never print passwords or reset production state implicitly. Commands for uninstall and delete-data remain distinct.
 
-## Repository Structure
+## Repository Structure — Ownership and Technical Layers
 
-Use normal Go conventions.
-
-A reasonable starting structure is:
+Use normal Go conventions and a single repository initially. Organize by ownership first, then by technical responsibility within an owner. Backend is Go application behavior; Frontend and API are adapters. Avoid a top-level layer-only layout that spreads one Module across unrelated global packages.
 
 ```text
 project/
-  cmd/
-    app/
-
+  cmd/app/                       # composition and executable
   internal/
-    bootstrap/
-    core/
-    admin/
-    auth/
-    config/
-    database/
-    modules/
-    themes/
-    packages/
-    events/
-    httpserver/
-    audit/
-    health/
-
-  sdk/
+    bootstrap/                   # wiring and lifecycle
+    core/                        # identity, config, registry, package/runtime policies
+    admin/                       # management use cases and adapters
+    httpserver/                  # shared HTTP middleware, routing and transport
+    modules/                     # registry adapters and built-in functional slices
+      <module-id>/               # real product module only
+        service/                 # application behavior
+        domain/                  # only if domain complexity warrants it
+        store/                   # owner-scoped persistence
+        http/                    # owner HTTP adapters
+        integration/             # private external adapters if needed
+        migrations/
+    themes/                      # validation, resolution and renderer integration
+  sdk/                           # public Go contracts; separately versioned if needed
     module/
     contracts/
-
-  protocol/
-    module/
-
+  protocol/module/v1/            # canonical protobuf and generated stubs
+  api/                           # OpenAPI contracts and compatibility fixtures
   web/
     admin/
     application/
+    components/
     templates/
     styles/
     assets/
-
-  migrations/
-    core/
-
-  themes/
-    builtin/
-
-  modules/
-    builtin/
-
+  migrations/core/
+  themes/builtin/
   docs/
     architecture/
-    development/
-    administration/
-    security/
     adr/
-
-  tests/
-
+    development/
+    api/
+    administration/
+    operations/
+    security/
+  tests/                         # cross-owner contract, integration and e2e fixtures
+  deploy/                        # actual supported deployment definitions
   go.mod
   go.sum
   README.md
@@ -2843,17 +3102,9 @@ project/
   CHANGELOG.md
 ```
 
-This is a reference structure.
+This is a conceptual reference, not a directory creation checklist. Do not create empty packages, fictitious Modules or redundant wrappers. Keep unit tests next to code. Module-owned UI assets and API fragments may live with their owner and be composed into the shared shell/catalog. Core must not import optional Module internals except explicit composition wiring in the entry point; Modules may import only supported public contracts of other owners. External Modules have their own repository and release lifecycle when independently distributed.
 
-Adapt it when real complexity requires it.
-
-Do not create empty directories merely because they appear in this example.
-
-Use Go's internal package mechanism for private implementation.
-
-Keep public SDK packages outside internal.
-
-Do not create a generic utils package as a dumping ground.
+Enforce Go internal boundaries and architecture import checks in CI. Keep generated files identifiable and reproducible. Do not place shared business logic in a generic utils package. If a separate frontend build is justified, document its source, build output, versioning, API compatibility and deployment; do not assume a second runtime service is required.
 
 ## Runtime File Layout
 
@@ -2973,27 +3224,136 @@ Do not pretend database portability is free.
 
 If PostgreSQL is selected, design deliberately for PostgreSQL.
 
-## Frontend Engineering
+## Frontend Engineering — Application Shell, UI/UX and Design System
 
-Start server-rendered.
+Default to server-rendered HTML with Go html/template, local CSS and progressive enhancement. Use HTMX or focused JavaScript only where useful. A separately built SPA or rich client is an option when actual interactions justify it; record the trade-off in an ADR. Keep UI delivery, business behavior and Theme customization separate. Do not expose arbitrary runtime executable frontend code merely to make Modules installable.
 
-Use progressive enhancement.
+### Frontend structure and responsibilities
 
-Do not add a full SPA framework by default.
+| Part | Responsibility |
+|---|---|
+| Application shell | Shared layout, navigation, breadcrumbs, account menu, content regions |
+| Page adapter | Load authorized view model and map form actions to application use cases |
+| Component library | Accessible tables, forms, dialogs, status, feedback and common interactions |
+| Design tokens | Color, typography, spacing, radius, elevation and motion |
+| Theme | Allowed token/asset/template overrides with safe fallback |
+| Module contribution | Declared navigation, pages, actions, settings, view models and approved components |
+| Admin shell | Trusted management experience independent of optional Theme/Module failures |
 
-Use HTMX where it genuinely simplifies partial-page interactions.
+Use semantic HTML and predictable navigation. Browser state should be limited to presentation, temporary form input and interaction state. The server remains authoritative for identity, permissions and persisted business data. Keep URL state for shareable filters and pagination where appropriate. Do not make every page a client-side app.
 
-Use ordinary browser APIs where they are sufficient.
+```mermaid
+flowchart TD
+    SHELL[Shared application shell] --> NAV[Permission-aware navigation]
+    SHELL --> PAGE[Registered page]
+    PAGE --> VM[Authorized typed view model]
+    VM --> COMPONENT[Shared UI components]
+    TOKENS[Theme design tokens] --> COMPONENT
+    COMPONENT --> HTML[Accessible HTML]
+    HTML --> FORM[User action or form]
+    FORM --> SERVICE[Application use case]
+    SERVICE --> VM
+```
 
-Do not put essential authorization or business rules into JavaScript.
+### UI quality requirements
 
-Bundle frontend assets locally.
+- Define a coherent design system before building many pages. Prefer a restrained palette, consistent spacing, typography hierarchy and clear interaction states over decorative gradients, arbitrary shadows or generic card grids.
+- Design real workflows: list/detail/edit, search/filter, confirmation, progress, empty, loading, error, unavailable, permission-denied and success states as applicable. Never populate fake production data or display a control that does not work.
+- Use accessible names, labels, focus management, keyboard navigation, visible focus, sufficient contrast, semantic landmarks and reduced-motion support. Target WCAG 2.2 AA when appropriate and verify applicable criteria rather than claiming conformance from automated checks alone.
+- Support responsive layouts, long strings, localization, time zone and locale formatting. Use stable translation keys; do not concatenate translated fragments. Store timestamps unambiguously.
+- Validate on the server and give actionable field-level feedback; preserve safe input on errors. Protect mutations with CSRF when cookie-authenticated. Require clear confirmation for irreversible operations; disable duplicate submission without relying on the client for idempotency.
+- Never put secrets, private data, permission rules or internal configuration in client bundles. Use context-aware escaping, restrictive CSP, safe URLs and trusted asset delivery. Avoid unsafe template bypass types for untrusted data.
+- Keep assets local, versioned and cacheable with content hashes when appropriate. Sensitive authenticated pages must use appropriate cache policy. Do not require a public CDN for basic operation.
 
-Do not require an Internet CDN in production.
+### Module frontend contract
 
-A SPA may later be introduced for a specific interface if complexity justifies it.
+A Module may contribute navigation, registered pages, forms, tables, contextual actions, Admin settings and named UI regions through versioned descriptors. Each descriptor references a permission, stable ID, registered operation, schema and permitted component. Core validates descriptors and renders them with the active Theme. Modules cannot take over protected routes, alter another owner's private UI or inject global scripts.
 
-Do not convert the entire architecture simply because one page needs rich client behavior.
+For rich trusted Module UI, use explicitly approved assets and a defined integration contract. If less-trusted UI is required, use a separate origin/sandbox and narrowly validated messaging; a same-origin iframe is not sufficient isolation. Document CSP, origin, storage, navigation and permissions. Do not introduce module federation or a frontend plugin build ecosystem without an actual requirement.
+
+### Frontend verification
+
+Test actual browser workflows with realistic fixtures, not only component snapshots. Verify login/logout, session expiry, keyboard use, responsive layouts, form validation, permissions, Module enable/disable, Theme switch and embedded Admin fallback. Measure page latency, payload and asset size under agreed budgets. Use automated accessibility checks plus manual checks of critical flows. Keep UI and API contract tests aligned.
+
+## Data Architecture, Privacy and Consistency
+
+Retain the existing owner-specific storage and migration rules. Create an actual data catalog for the product: owner, purpose, sensitivity, source of truth, schema, lifecycle, retention, access, backup and deletion obligations. Draw an ER diagram only for real entities. Do not invent a universal data model for unspecified business functionality.
+
+Define transaction boundaries and invariants. Use database constraints for uniqueness, references and integrity where appropriate; do not rely solely on UI validation. Choose isolation/locking deliberately for concurrent writes. Use parameterized queries, bounded result sets, indexes justified by query plans and migration tests. Avoid cross-owner cascades that make uninstall or recovery unsafe.
+
+For cross-owner workflows, prefer explicit synchronous contracts when one operation suffices. Where a distributed workflow is required, define state, compensations, idempotency and reconciliation; do not pretend remote writes roll back with a local transaction. Use an outbox only for required durable delivery. Cache only measured bottlenecks; define invalidation, authorization and stale-data behavior.
+
+Classify sensitive data, minimize collection and logs, enforce retention and deletion policies, document export/access rights and backups containing deleted data. If multitenancy is required, decide isolation model and enforce tenant scope at every relevant boundary; do not add tenant complexity to a single-tenant product without a requirement. Never claim legal compliance solely because a control exists.
+
+## Security Architecture and Verification
+
+Use the existing authentication, session, RBAC and trust rules as mandatory foundation. Add a threat model before implementing sensitive boundaries. Identify assets, actors, entry points, trust transitions, abuse cases, mitigations and verification. Include browser/API, package ingestion, Module execution, integrations, database, backups, CI and operator access.
+
+```mermaid
+flowchart LR
+    NET[Untrusted clients and webhooks] --> EDGE[HTTP validation and authentication]
+    EDGE --> AUTH[Server-side authorization]
+    AUTH --> APP[Owned application operations]
+    APP --> DB[(Scoped persistence)]
+    PKG[Untrusted package input] --> VERIFY[Metadata, integrity and trust validation]
+    VERIFY --> EXEC[Approved execution boundary]
+    EXEC <-->|Authenticated scoped RPC| APP
+    APP --> OUT[Approved outbound adapter]
+    OUT --> EXT[External trust domain]
+```
+
+Select a versioned OWASP ASVS baseline and applicable requirements according to actual risk. Record requirement ID, applicability, implementation, verification evidence and gaps. Use NIST SSDF as guidance for secure development, vulnerability response and release practices. Never claim certification or full compliance without the required independent evidence.
+
+Use established password hashing, session, TLS and federation libraries; do not invent cryptography. Protect secret storage and rotation, privileged operations, account recovery and emergency access. Validate token audience, issuer, expiry and scope where relevant. Audit authorization denials and privileged changes proportionately without exposing sensitive data. Test object-level and function-level authorization, CSRF, XSS, SQL injection, SSRF, unsafe package extraction, replay and resource exhaustion. Separate threat mitigations from operational assumptions.
+
+## Operational Architecture and Reliability
+
+Start with the documented single-instance deployment. Describe actual ingress/TLS termination, process identity, network boundaries, database connection, package storage, configuration sources, backups and recovery. No Kubernetes, external broker or observability cluster is mandatory. Document capacity limits and availability consequences of single-instance deployment.
+
+```mermaid
+flowchart TB
+    CLIENT[Browser and API client] --> TLS[HTTPS ingress]
+    TLS --> APP[Go application service]
+    APP --> DB[(PostgreSQL)]
+    APP --> DISK[(Persistent package and asset storage)]
+    APP <-->|Private RPC| MOD[Optional supervised Module]
+    APP --> LOG[Structured logs and health]
+    DB --> BACKUP[Verified backup storage]
+    DISK --> BACKUP
+    OP[Authorized operator] --> APP
+    OP --> LOG
+```
+
+Define startup order, readiness, liveness and graceful shutdown. Readiness represents mandatory service availability; optional Module failures should be visible without automatically taking Core offline. Use bounded connection pools, concurrency, queues, request sizes and deadlines. Implement backpressure and graceful degradation where justified.
+
+Choose a small number of user-relevant SLIs and agreed SLOs, such as successful authorized requests, latency, sync freshness or recovery. Document numerator, denominator, window, exclusions and measurement source. Do not invent a 99.9% target or promise zero downtime. Measure actual workload and failure behavior before claiming capacity. Use structured logs, metrics and correlation IDs; distributed traces via OpenTelemetry are optional when cross-process diagnosis justifies them. Never put secrets or unbounded user IDs into metric labels.
+
+Provide operator runbooks for failed startup, database outage, bad migration, Module crash, integration outage, credential compromise, package verification failure and restore. Define escalation, diagnosis, safe actions and recovery validation. Test backup restoration in an isolated environment against agreed RTO/RPO. Distinguish data rollback from executable rollback. Document supported upgrade paths, maintenance windows and known downtime.
+
+## Engineering Governance and Delivery Quality
+
+Use a lightweight, evidence-based delivery process inspired by Google code review, secure development and architecture decision records. Every significant change must state requirement, owner, design, security/data implications, compatibility, tests and operational impact. Review for correctness, simplicity, maintainability, concurrency, authorization, data integrity, failure behavior and documentation. Do not use line count or test coverage percentage alone as quality evidence.
+
+### Quality gates
+
+| Gate | Required evidence before passing |
+|---|---|
+| Requirements | Confirmed scope, non-goals, acceptance criteria, assumptions and unresolved blockers |
+| Architecture | Context and component views, ownership, trust model, contracts and material ADRs |
+| Implementation | Actual working use cases, formatting, static checks, unit tests and reviewed dependency boundaries |
+| Integration | Real database tests where relevant, API/SDK compatibility, failure and lifecycle tests |
+| Security | Applicable ASVS controls, threat mitigations, dependency/secret scans, negative authorization tests |
+| UX | Critical end-to-end flows, accessibility and responsive checks |
+| Release | Tested artifact, source revision, version, checksums, SBOM, migration/rollback notes |
+| Operations | Deployment verification, health, backup/restore and runbooks as required |
+
+Use risk-based gates: an optional capability not in scope is marked not applicable or deferred, not failed or falsely implemented. Critical failures block release. Document accepted residual risks with owner approval. Do not skip tests silently or fabricate results.
+
+### Agent execution discipline
+
+Inspect current repository and Git status before changes. Work in small coherent increments, preserve unrelated work and keep contracts/docs/tests synchronized. Reuse existing verified implementation rather than rewriting for style. Diagnose failures from evidence; after a repeated identical failure, change approach or report a blocker. Do not weaken tests, authorization, TLS or package validation to obtain a passing result. Respect project approval boundaries; no unapproved production deployment or destructive operations.
+
+For each stage report requirement IDs, files changed, decisions, commands and actual results, skipped checks and reasons, residual risks, compatibility effects and next step. If using multiple coding agents, assign explicit ownership, avoid overlapping writes and integrate through reviewed commits. Parallel work is optional; do not introduce an agent framework as a runtime dependency.
 
 ## Build
 
@@ -3112,49 +3472,30 @@ Minimum security and lifecycle tests should run without invented business Module
 
 Add a test matrix for each development stage. Use Go formatting, go vet, go test, go test -race where feasible and govulncheck. Database integration tests should use a real dedicated PostgreSQL database when that stack is selected (e.g. APP_TEST_DATABASE_URL); never point tests at production. Explicitly report skipped database tests instead of claiming integration validation. Include duplicate/reserved IDs, route pattern collisions and disabled routes, dependency tie ordering, illegal lifecycle transitions, migrations with checksum and lock conflicts, child-theme resolution/cycles, invalid tokens, settings validation, typed region/filter order and errors, and recovery without optional Modules.
 
-## Documentation
+## Documentation — arc42-Inspired Architecture Description
 
-Maintain architecture documentation alongside source code.
+Maintain one coherent architecture description alongside source. Use arc42 as a coverage checklist and C4 as a diagram method, not as mandatory bureaucracy. Scale the depth to risk and system complexity. This master prompt defines the recipe; each real project must produce its own factual architecture description.
 
-Document:
+| Section | Required content |
+|---|---|
+| 1. Introduction and goals | Purpose, stakeholders, scope, functional and quality goals |
+| 2. Constraints | Technology, deployment, legal/security, organizational and offline constraints |
+| 3. Context and scope | System boundary, actors, external systems and interfaces; C4 context |
+| 4. Solution strategy | Ownership model, layers, default deployment and major trade-offs |
+| 5. Building blocks | C4 containers/components, Core, Backend, Frontend, API, Admin, Modules, Integrations, Themes |
+| 6. Runtime view | Critical request, login, package lifecycle, integration and failure sequences |
+| 7. Deployment view | Actual processes, hosts, network/trust boundaries, data and recovery |
+| 8. Cross-cutting concepts | Identity, authorization, data, API conventions, errors, UI, security and operations |
+| 9. Architecture decisions | ADR index with accepted, proposed and superseded decisions |
+| 10. Quality requirements | Prioritized measurable scenarios and verification |
+| 11. Risks and technical debt | Known limitations, mitigations, owners and review dates |
+| 12. Glossary | Consistent vocabulary, especially ownership vs layer vs package vs deployment |
 
-- overall architecture
-- Core responsibilities
-- Admin responsibilities
-- Module model
-- built-in versus external Modules
-- Module SDK
-- external RPC protocol
-- Module lifecycle
-- Theme model
-- Theme lifecycle
-- package format
-- dependency rules
-- data ownership
-- migrations
-- permissions
-- routing
-- navigation
-- hooks/events
-- security boundaries
-- configuration
-- updates
-- rollback limitations
-- recovery
-- deployment
+Also maintain API contract, Module developer handbook, Theme guide, operator runbooks, migration/upgrade guide, test evidence and release notes where applicable. Use diagrams for real boundaries and runtime behavior; update them with the change that affects them. Do not draw every class. Keep one authoritative location per rule and link to it instead of copying conflicting versions.
 
-Use Architecture Decision Records for important choices.
+ADR format: ID, title, status, date, context, constraints, considered alternatives, decision, rationale, positive/negative consequences, verification and superseding decision if any. Record important, risky or hard-to-reverse choices; not every small refactor.
 
-Each ADR should explain:
-
-- context
-- decision
-- alternatives
-- consequences
-
-Documentation must describe what actually exists.
-
-Do not document aspirational functionality as implemented functionality.
+Maintain a traceability table linking requirement IDs to design/ADR, owner, test and status. Distinguish proposed, implemented, verified, deferred and not applicable. A document, diagram or generated API description does not prove runtime behavior.
 
 ## Development Order
 
@@ -3176,6 +3517,8 @@ Define:
 - backup requirements
 
 Stage B: architecture decisions
+
+Produce the project-specific arc42-inspired architecture description, C4 context/container views, prioritized quality scenarios, threat model, data ownership map and ADRs for material choices. Establish the Backend/Frontend/API boundaries and Integration policy before adding functional Modules.
 
 Decide:
 
@@ -3285,7 +3628,7 @@ Add only what requirements need:
 
 Stage J: product functionality
 
-Only now add real business Modules defined by the actual product specification.
+Add real business Modules defined by the actual product specification as complete vertical slices: owned use case, data, permission, API/UI contribution and integration adapter only where required. Verify each slice through its actual entry points and lifecycle. Use the Integration design record for real external dependencies.
 
 Do not create demonstration business Modules simply to make the architecture look complete.
 
@@ -3423,6 +3766,12 @@ New business functionality can be introduced without routine modification of Cor
 The architecture remains understandable by a Go engineer without needing knowledge of a large custom framework.
 
 Additional mandatory acceptance checks:
+- Backend use cases have one authoritative implementation shared by applicable UI, API, CLI and job adapters; transport code does not own business invariants.
+- Frontend, API and Integration boundaries are documented, with verified contracts and no direct access to private data from the browser or external consumer.
+- Each actual Integration has a named owner, scoped credentials, bounded failure behavior and a tested reconciliation strategy when required.
+- Architecture views distinguish ownership, logical layers and deployment containers; measurable quality scenarios and material ADRs are maintained.
+- Public HTTP contracts, if implemented, have validated OpenAPI descriptions and stable error semantics; breaking changes follow documented policy.
+- Security verification, accessibility, operational recovery and release quality gates have evidence or explicit applicability/deferment decisions.
 - Local login, logout, secure credential recovery, user/group/role management and session revocation operate without optional Modules.
 - No Module can create a parallel identity or authorization system or bypass permission checks.
 - User identity, service identity and Module execution identity are distinguishable.
@@ -3543,14 +3892,40 @@ Consult the relevant primary documentation for the actually selected versions ra
 
 They are references for implementation decisions, not requirements to reproduce those products. Validate supported versions and licenses. State default technology choices as recommendations unless fixed by the actual project. Record unresolved topics and high-impact trade-offs in ADRs; do not claim a contract, tool, feature or deployment exists before it is implemented.
 
+## Reference Research — Source-to-Decision Map
+
+The following primary references were reviewed on 2026-12-19 for this blueprint revision. They are selected for relevance, not ranked as universally best. The design above is an adaptation for a small-to-growing Go platform. Do not import every pattern, technology or organizational practice from these systems.
+
+| Primary source | Adopted principle | Deliberate limit |
+|---|---|---|
+| [arc42](https://arc42.org/) and [building block view](https://docs.arc42.org/section-5/) | Complete architecture coverage, ownership, quality and risks | Lean documentation proportional to project |
+| [arc42 decisions](https://docs.arc42.org/section-9/) | Record important decisions and rationale | No ADR for trivial changes |
+| [C4 model](https://c4model.com/) | Context, container, component and supporting runtime/deployment views | Not a mandatory diagram syntax or service topology |
+| [Backstage architecture](https://backstage.io/docs/overview/architecture-overview/) | Shared platform services, frontend/backend extension contributions | No adoption of its TypeScript stack or package taxonomy |
+| [Terraform plugin architecture](https://developer.hashicorp.com/terraform/plugin/how-terraform-works) | Separate executable plugins and RPC contract | No Terraform provider model or infrastructure semantics |
+| [Microsoft API design](https://learn.microsoft.com/en-gb/azure/architecture/microservices/design/api-design) | Resource contracts, versioning, idempotency | No mandatory microservices |
+| [Microsoft anti-corruption layer](https://learn.microsoft.com/azure/architecture/patterns/anti-corruption-layer) | Translate external semantics at adapter boundary | No extra service for every adapter |
+| [Microsoft transient fault handling](https://learn.microsoft.com/azure/architecture/best-practices/transient-faults) | Bounded retries and failure handling | No retries of unsafe mutations |
+| [GitLab API style guide](https://docs.gitlab.com/development/api_styleguide/) | Consistent API representation and shared service implementation | No mandatory GraphQL or Rails conventions |
+| [OpenAPI](https://spec.openapis.org/oas/) and [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457.html) | Machine-readable HTTP contracts and standardized problem details | Pin a supported specification version |
+| [Google engineering practices](https://google.github.io/eng-practices/review/) | Review design, behavior, complexity and tests | No assumption of Google's team size or tooling |
+| [Google SRE SLOs](https://sre.google/workbook/implementing-slos/) | User-relevant reliability measurement and targets | No fabricated SLO or availability guarantee |
+| [OpenTelemetry signals](https://opentelemetry.io/docs/concepts/signals/) | Correlated telemetry where useful | No mandatory telemetry cluster |
+| [OWASP ASVS](https://asvs.owasp.org/) | Versioned testable application security requirements | Risk-based applicability; no certification claim |
+| [NIST SSDF](https://csrc.nist.gov/Projects/ssdf) | Secure development, release and vulnerability response | Proportionate process, not a compliance claim |
+
+When using this recipe, verify the current versions and compatibility of actual selected dependencies, standards and tools. Add source links to material ADRs. Distinguish source facts, design recommendations, project requirements and verified implementation evidence.
+
 ## Final Rule
 
-The platform has four architectural parts:
+The platform has four primary ownership areas:
 
 CORE
 ADMIN
 MODULES
 THEMES
+
+Describe them through Backend, Frontend, API, Integration, Data, Security and Operations views. These views do not create additional installable package types or mandatory services.
 
 Keep that model intact.
 

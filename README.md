@@ -1,27 +1,35 @@
 # MASTER-PROMPT
 
-Én samlet arkitekturopskrift til et modulært Go-grundsystem.
+Én samlet arkitekturopskrift og udviklingsstandard til et modulært Go-grundsystem.
 
-## Masterprompt
+**[GO-MODULAR-PLATFORM-MASTER-PROMPT.md](GO-MODULAR-PLATFORM-MASTER-PROMPT.md) — Universal Go Platform Architecture v4.0**
 
-**[GO-MODULAR-PLATFORM-MASTER-PROMPT.md](GO-MODULAR-PLATFORM-MASTER-PROMPT.md) — Universal Go Platform Architecture, v3.1**
+Masterprompten beskriver hele softwarearkitekturen: Core, Backend, Frontend, API, Admin, Modules, Integrations, Themes, Data, Security og Operations. Core, Admin, Modules og Themes er fortsat de fire ejerskabsområder. Kun Module og Theme er installerbare pakketyper. Integrations er funktionelle moduler eller interne adaptere, ikke en tredje pakketype.
 
-Den konsoliderede masterprompt erstatter tidligere versioner og omfatter Core, Admin, Modules og Themes, herunder:
+## Indhold
 
-- Login, brugere, grupper, roller, rettigheder, MFA, SSO og sessions.
-- Module SDK, indbyggede og eksterne moduler, afhængigheder og livscyklus.
-- 15 Mermaid-diagrammer for arkitektur, data, sikkerhed, installation, drift og udvikling.
-- [Teknisk udviklingshåndbog for eksterne moduler/plugins](GO-MODULAR-PLATFORM-MASTER-PROMPT.md#external-module--plugin-development-handbook): Go SDK, gRPC, manifest, processtyring, UI, rettigheder, database, pakker og tests.
-- Themes, child themes, UI-regioner, hooks og events.
-- Pakkehåndtering, opdateringer, dataejerskab, sikkerhed, backup og recovery.
-- Git, CI/CD, test, deployment og en kontrolleret udviklingsrækkefølge.
+| Område | Direkte adgang |
+|---|---|
+| Systemarkitektur | [Architecture Constitution](GO-MODULAR-PLATFORM-MASTER-PROMPT.md#architecture-constitution--system-model-and-design-rules) |
+| Diagrammer | [Architecture Diagrams](GO-MODULAR-PLATFORM-MASTER-PROMPT.md#architecture-diagrams--normative-boundaries-and-illustrative-flows) |
+| Core og Admin | [Core](GO-MODULAR-PLATFORM-MASTER-PROMPT.md#core) · [Admin](GO-MODULAR-PLATFORM-MASTER-PROMPT.md#admin) |
+| Login og sikkerhed | [Authentication](GO-MODULAR-PLATFORM-MASTER-PROMPT.md#authentication-and-account-security) · [Security Architecture](GO-MODULAR-PLATFORM-MASTER-PROMPT.md#security-architecture-and-verification) |
+| Plugins og moduler | [Module Handbook](GO-MODULAR-PLATFORM-MASTER-PROMPT.md#external-module--plugin-development-handbook) |
+| API | [API Contract Design](GO-MODULAR-PLATFORM-MASTER-PROMPT.md#api--contract-design-and-implementation) |
+| Integrationer | [Integration Engineering](GO-MODULAR-PLATFORM-MASTER-PROMPT.md#integrations--external-systems-and-connector-engineering) |
+| Frontend og design | [Frontend Engineering](GO-MODULAR-PLATFORM-MASTER-PROMPT.md#frontend-engineering--application-shell-uiux-and-design-system) |
+| Data og drift | [Data Architecture](GO-MODULAR-PLATFORM-MASTER-PROMPT.md#data-architecture-privacy-and-consistency) · [Operational Architecture](GO-MODULAR-PLATFORM-MASTER-PROMPT.md#operational-architecture-and-reliability) |
+| Kvalitet og udvikling | [Engineering Governance](GO-MODULAR-PLATFORM-MASTER-PROMPT.md#engineering-governance-and-delivery-quality) |
+| Dokumentation | [Architecture Description](GO-MODULAR-PLATFORM-MASTER-PROMPT.md#documentation--arc42-inspired-architecture-description) |
+| Kilder og designvalg | [Reference Research](GO-MODULAR-PLATFORM-MASTER-PROMPT.md#reference-research--source-to-decision-map) |
+
+Version 4.0 indeholder 26 Mermaid-diagrammer og bevarer den tekniske plugin-håndbog fra v3.1. Arkitekturen er baseret på udvalgte principper fra bl.a. arc42, C4, Backstage, Terraform, Microsoft, GitLab, Google SRE, OpenAPI, OWASP og NIST. Kilderne og deres konkrete anvendelse fremgår af masterprompten.
 
 ## Sådan bruges den
 
-1. Åbn masterprompten, og udfyld Project Context med projektets faktiske krav.
-2. Kopiér den fulde prompt til din kodeagent (Codex, Claude Code m.fl.) sammen med en separat produktbeskrivelse.
-3. Følg udviklingsfaserne og de tilhørende tests og godkendelser. Implementér kun den funktionalitet, som kravene begrunder.
+1. Udfyld Project Context med projektets faktiske krav.
+2. Brug hele masterprompten sammen med en separat produktbeskrivelse i Codex, Claude Code eller anden kodeagent.
+3. Beskriv arkitekturen og kvalitetskravene før implementering. Følg udviklingsfaser og verificerede kvalitetsgates.
+4. Implementér kun funktionalitet, som kravene begrunder. Registrér beslutninger, tests, begrænsninger og afvigelser.
 
-Der er præcis fire hoveddele og to installerbare pakketyper: Module og Theme. Grundsystemets opskrift er ikke en eksisterende applikation.
-
-Tidligere promptfiler findes fortsat i Git-historikken; kun den konsoliderede version vedligeholdes fremover.
+Dette er en opskrift, ikke en eksisterende applikation eller en påstand om implementeret sikkerhed. Tidligere versioner findes i Git-historikken; kun den konsoliderede masterprompt vedligeholdes.
